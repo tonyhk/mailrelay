@@ -103,11 +103,11 @@ docker compose -f docker-compose.yml -f docker-compose.traefik.yml up -d --build
 Useful commands:
 ```bash
 docker compose logs -f
-docker compose exec mailrelay python -m mailrelay messages            # recent messages
-docker compose exec mailrelay python -m mailrelay messages --status failed -q customer.com
-docker compose exec mailrelay python -m mailrelay attempts --upstream primary
-docker compose exec mailrelay python -m mailrelay queue               # waiting for retry
-docker compose exec mailrelay python -m mailrelay show <relay-id>     # full detail as JSON
+docker compose exec mailrelay mailrelay messages            # recent messages
+docker compose exec mailrelay mailrelay messages --status failed -q customer.com
+docker compose exec mailrelay mailrelay attempts --upstream primary
+docker compose exec mailrelay mailrelay queue               # waiting for retry
+docker compose exec mailrelay mailrelay show <relay-id>     # full detail as JSON
 ```
 
 ### Quick test from another machine

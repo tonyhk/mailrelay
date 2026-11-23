@@ -2,7 +2,6 @@
 config.toml
 data/
 secrets/
-__pycache__/
 *.zip
 # never commit generated certificates, keys or local databases
 *.pem

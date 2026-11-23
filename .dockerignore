@@ -4,7 +4,6 @@
 config.toml
 data/
 secrets/
-**/__pycache__
 *.zip
 .forgejo/
 .github/
