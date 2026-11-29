@@ -39,6 +39,7 @@ type Upstream struct {
 
 	// not from the config file: set for upstreams managed in the web UI
 	Source        string `toml:"-"` // env | db
+	Overridden    bool   `toml:"-"` // env upstream whose values were changed in the web UI
 	Enabled       bool   `toml:"-"`
 	Position      int    `toml:"-"`
 	PasswordValue string `toml:"-"`
@@ -47,8 +48,11 @@ type Upstream struct {
 func (u Upstream) HasPassword() bool { return u.PasswordEnv != "" || u.PasswordValue != "" }
 
 func (u Upstream) Password() (string, error) {
-	if u.PasswordEnv == "" {
+	if u.PasswordValue != "" { // saved in the web UI: wins over the environment
 		return u.PasswordValue, nil
+	}
+	if u.PasswordEnv == "" {
+		return "", nil
 	}
 	v, ok, err := readSecret(u.PasswordEnv)
 	if err != nil {

@@ -78,8 +78,9 @@ from env / config.toml only and need a restart.
 #### Upstream SMTP servers (web page)
 The **Upstreams** page adds, edits, disables, reorders and deletes upstream servers. **Test connection** connects,
 negotiates TLS and logs in (no mail is sent) and shows the server IP, banner, TLS version and AUTH result, and which
-step failed. Upstreams from `SMTP_n_*` / `config.toml` are shown read-only and are always tried first; the ones from the
-web are tried after them in the order you set. Passwords entered in the UI are stored in the database (`data/mailrelay.db`)
+step failed. Upstreams from `SMTP_n_*` / `config.toml` are always tried first (the ones from the
+web follow in the order you set). They can be edited too: the values you save are stored in the database and override the
+environment until you click **Reset to environment**; a password left empty keeps the environment one. Passwords entered in the UI are stored in the database (`data/mailrelay.db`)
 and are never returned by the API, so protect that volume. The relay can start with no upstream at all and be set up
 from the web page. API: `GET/POST /api/upstreams`, `POST /api/upstreams/test`, `DELETE /api/upstreams/<name>`.
 

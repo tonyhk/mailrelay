@@ -220,6 +220,8 @@
           <label><input type="checkbox" id="uf_enabled" checked> enabled</label>
         </div>
       </div>
+      <p class="hint" id="ufEnvNote" hidden>This upstream comes from the environment / config file. Saving stores your values in the database,
+        where they override the environment until you use “Reset to environment” on the Upstreams page. A password left empty keeps the environment one.</p>
       <div class="actions">
         <button type="submit" class="primary">Save</button>
         <button type="button" class="act" id="ufTest">Test connection</button>
@@ -356,11 +358,12 @@ async function loadUpstreams() {
       <td class="mono">${esc(u.host)}:${u.port}</td><td class="mono">${esc(u.security)}${u.verify_tls || u.security === "none" ? "" : ' <span class="badge">no cert check</span>'}</td>
       <td class="mono">${esc(u.username || "—")} ${u.username ? (u.has_password ? "" : '<span class="badge">no password</span>') : ""}</td>
       <td>${u.enabled ? '<span class="pill sent">enabled</span>' : '<span class="pill failed">disabled</span>'}</td>
-      <td class="muted">${u.source === "env" ? "environment (read-only)" : "web"}</td>
+      <td class="muted">${u.source === "env" ? "environment" + (u.overridden ? ' <span class="badge">changed in web</span>' : "") : "web"}</td>
       <td class="actions-cell">
         <button class="act" data-test="${esc(u.name)}">Test</button>
-        ${u.source === "db" ? `<a href="#/upstreams/edit/${encodeURIComponent(u.name)}"><button class="act">Edit</button></a>
-        <button class="act danger" data-del="${esc(u.name)}">Delete</button>` : ""}</td></tr>`).join("")
+        <a href="#/upstreams/edit/${encodeURIComponent(u.name)}"><button class="act">Edit</button></a>
+        ${u.source === "db" ? `<button class="act danger" data-del="${esc(u.name)}">Delete</button>`
+          : u.overridden ? `<button class="act" data-reset="${esc(u.name)}">Reset to environment</button>` : ""}</td></tr>`).join("")
     : `<tr><td colspan="8" class="empty">No upstream servers yet — add one, or mail cannot be delivered</td></tr>`;
 }
 
@@ -379,6 +382,10 @@ $("#p-upstreams").addEventListener("click", async e => {
     catch (err) { msg("#upMsg", err.message, false); }
     t.disabled = false; t.textContent = old;
   }
+  if (t.dataset.reset && confirm(`Discard the changes made in the web and use the environment values for '${t.dataset.reset}' again?`)) {
+    try { await send("/api/upstreams/" + encodeURIComponent(t.dataset.reset), "DELETE"); msg("#upMsg", `${t.dataset.reset} reset to environment values`, true); loadUpstreams(); }
+    catch (err) { msg("#upMsg", err.message, false); }
+  }
   if (t.dataset.del && confirm(`Delete upstream '${t.dataset.del}'?`)) {
     try { await send("/api/upstreams/" + encodeURIComponent(t.dataset.del), "DELETE"); msg("#upMsg", `Deleted ${t.dataset.del}`, true); loadUpstreams(); }
     catch (err) { msg("#upMsg", err.message, false); }
@@ -391,7 +398,7 @@ async function openUpstreamForm(name) {
   msg("#ufMsg", ""); $("#ufResult").innerHTML = "";
   let u = {name: "", host: "", port: "", security: "starttls", username: "", has_password: false, timeout: 30, position: 100, verify_tls: true, enabled: true};
   if (name) {
-    try { u = (await api("/api/upstreams")).upstreams.find(x => x.name === name && x.source === "db"); } catch (_) {}
+    try { u = (await api("/api/upstreams")).upstreams.find(x => x.name === name); } catch (_) {}
     if (!u) { location.hash = "#/upstreams"; return; }
   }
   $("#ufTitle").textContent = name ? `Edit upstream “${name}”` : "Add upstream";
@@ -400,12 +407,15 @@ async function openUpstreamForm(name) {
   $("#uf_username").value = u.username; $("#uf_password").value = "";
   $("#uf_pwhint").textContent = name ? (u.has_password ? "A password is saved — leave empty to keep it" : "No password saved") : "";
   $("#uf_timeout").value = u.timeout; $("#uf_position").value = u.position;
+  $("#uf_position").disabled = u.source === "env";
+  $("#ufEnvNote").hidden = u.source !== "env";
   $("#uf_verify").checked = u.verify_tls; $("#uf_enabled").checked = u.enabled;
 }
 const upFormBody = () => {
   const b = {name: $("#uf_name").value.trim(), host: $("#uf_host").value.trim(), security: $("#uf_security").value,
     username: $("#uf_username").value.trim(), timeout: +$("#uf_timeout").value || 30, position: +$("#uf_position").value || 100,
     verify_tls: $("#uf_verify").checked, enabled: $("#uf_enabled").checked};
+  if ($("#uf_position").disabled) delete b.position;
   if ($("#uf_port").value) b.port = +$("#uf_port").value;
   if ($("#uf_password").value) b.password = $("#uf_password").value;
   return b;

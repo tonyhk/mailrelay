@@ -482,12 +482,32 @@ func TestUpstreamsUIAndPerUserRouting(t *testing.T) {
 	if b, _ := json.Marshal(out); strings.Contains(string(b), "REMOVED") {
 		t.Fatal("password leaked")
 	}
-	if code, _ = e.api(t, "POST", "/api/upstreams", map[string]any{"name": "fake", "host": "h"}); code != 400 {
-		t.Fatal("env upstream was overwritten")
-	}
+	// an environment upstream can be edited in the web; the override wins until it is reset
 	if code, _ = e.api(t, "DELETE", "/api/upstreams/fake", nil); code != 400 {
-		t.Fatal("env upstream was deleted")
+		t.Fatal("env upstream without override was deleted")
 	}
+	envHost, envPort, _ := net.SplitHostPort(e.fake.addr)
+	if code, out = e.api(t, "POST", "/api/upstreams", map[string]any{"name": "fake", "host": host, "port": p, "security": "none"}); code != 200 {
+		t.Fatal(code, out)
+	}
+	if up, _ := e.settings.FindUpstream("fake"); up.Host != host || !up.Overridden || up.Source != "env" {
+		t.Fatalf("%+v", up)
+	}
+	if err := e.send(t, nil, "a@example.com", "b@example.org"); err != nil || second.count() != 1 || e.fake.count() != 0 {
+		t.Fatal("override not used", err, second.count(), e.fake.count())
+	}
+	if code, _ = e.api(t, "DELETE", "/api/upstreams/fake", nil); code != 200 {
+		t.Fatal("reset failed")
+	}
+	if up, _ := e.settings.FindUpstream("fake"); up.Host != envHost || up.Overridden || fmt.Sprint(up.Port) != envPort {
+		t.Fatalf("not reset: %+v", up)
+	}
+	e.fake.mu.Lock()
+	e.fake.got = nil
+	e.fake.mu.Unlock()
+	second.mu.Lock()
+	second.got = nil
+	second.mu.Unlock()
 
 	// a user pinned to "backup" that always sends as its own address
 	if code, out = e.api(t, "POST", "/api/users", map[string]any{"username": "carol", "password": "REMOVED",
