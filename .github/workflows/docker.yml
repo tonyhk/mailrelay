@@ -52,9 +52,10 @@ jobs:
 
       - name: Smoke test (start, health, SMTP banner, self-signed STARTTLS)
         run: |
+          CI_PW="$(openssl rand -hex 16)"
           docker run -d --name mr -p 2525:2525 -p 8080:8080 \
             -e SMTP_1_HOST=127.0.0.1 -e SMTP_1_SECURITY=none \
-            -e MAILRELAY_ADMIN_PASSWORD=REMOVED -e MAILRELAY_TLS_SELF_SIGNED=true \
+            -e MAILRELAY_ADMIN_PASSWORD="$CI_PW" -e MAILRELAY_TLS_SELF_SIGNED=true \
             -e MAILRELAY_HOSTNAME=mailrelay.ci \
             mailrelay:ci
           for i in $(seq 1 30); do
@@ -64,7 +65,7 @@ jobs:
           done
           docker logs mr
           curl -fsS http://127.0.0.1:8080/health
-          curl -fsS -u admin:REMOVED http://127.0.0.1:8080/api/settings > /dev/null
+          curl -fsS -u admin:"$CI_PW" http://127.0.0.1:8080/api/settings > /dev/null
           python3 - <<'PY'
           import smtplib, ssl
           s = smtplib.SMTP("127.0.0.1", 2525, timeout=10)

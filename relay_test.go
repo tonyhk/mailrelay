@@ -2,7 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +21,22 @@ import (
 	"testing"
 
 	gosmtp "github.com/emersion/go-smtp"
+)
+
+// Test credentials are random per run, so no password literal lives in the repository.
+func randPW() string {
+	b := make([]byte, 12)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+var (
+	adminPW   = randPW()
+	userPW    = randPW()
+	wrongPW   = randPW()
+	envUserPW = randPW()
+	newPW     = randPW()
+	upPW      = randPW()
 )
 
 // ---- fake upstream SMTP server ----
@@ -124,7 +144,7 @@ func newEnv(t *testing.T, dir string, mutate func(*Config)) *env {
 	}
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	go srv.Serve(ln)
-	os.Setenv("MAILRELAY_ADMIN_PASSWORD", "REMOVED")
+	os.Setenv("MAILRELAY_ADMIN_PASSWORD", adminPW)
 	httpd, err := newWeb(cfg, store, engine, settings, []byte("<html>dash</html>"))
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +202,7 @@ func (e *env) api(t *testing.T, method, path string, body any) (int, map[string]
 		rd = bytes.NewReader(b)
 	}
 	req, _ := http.NewRequest(method, e.web.URL+path, rd)
-	req.SetBasicAuth("admin", "REMOVED")
+	req.SetBasicAuth("admin", adminPW)
 	if method != "GET" {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -258,7 +278,7 @@ func TestAuthAndRequireAuth(t *testing.T) {
 	if code, _ := e.api(t, "PUT", "/api/settings", map[string]any{"require_auth": true}); code != 400 {
 		t.Fatal("require_auth guard failed")
 	}
-	if code, out := e.api(t, "POST", "/api/users", map[string]any{"username": "bob", "password": "REMOVED"}); code != 200 {
+	if code, out := e.api(t, "POST", "/api/users", map[string]any{"username": "bob", "password": userPW}); code != 200 {
 		t.Fatal(code, out)
 	}
 	if code, out := e.api(t, "PUT", "/api/settings", map[string]any{"require_auth": true}); code != 200 {
@@ -267,10 +287,10 @@ func TestAuthAndRequireAuth(t *testing.T) {
 	if err := e.send(t, nil, "a@example.com", "b@example.org"); err == nil || !strings.Contains(err.Error(), "530") {
 		t.Fatalf("expected 530, got %v", err)
 	}
-	if err := e.send(t, smtp.PlainAuth("", "bob", "REMOVED", "127.0.0.1"), "a@example.com", "b@example.org"); err == nil {
+	if err := e.send(t, smtp.PlainAuth("", "bob", wrongPW, "127.0.0.1"), "a@example.com", "b@example.org"); err == nil {
 		t.Fatal("bad password accepted")
 	}
-	if err := e.send(t, smtp.PlainAuth("", "bob", "REMOVED", "127.0.0.1"), "a@example.com", "b@example.org"); err != nil {
+	if err := e.send(t, smtp.PlainAuth("", "bob", userPW, "127.0.0.1"), "a@example.com", "b@example.org"); err != nil {
 		t.Fatal(err)
 	}
 	if st := status(t, e, lastID(t, e)); st != "sent" {
@@ -282,7 +302,7 @@ func TestAuthAndRequireAuth(t *testing.T) {
 	}
 	// wrong content type
 	req, _ := http.NewRequest("PUT", e.web.URL+"/api/settings", strings.NewReader("{}"))
-	req.SetBasicAuth("admin", "REMOVED")
+	req.SetBasicAuth("admin", adminPW)
 	resp, _ := http.DefaultClient.Do(req)
 	if resp.StatusCode != 415 {
 		t.Fatal(resp.StatusCode)
@@ -439,13 +459,15 @@ func TestPythonDatabaseCompat(t *testing.T) {
 	if err := s.upsertRelayUser("x", "h", true, "n", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	// a hash produced by the Python version verifies
-	pyHash := "pbkdf2_sha256$200000$00112233445566778899aabbccddeeff$REMOVED"
-	if !checkPassword("pässword", pyHash) || checkPassword("password", pyHash) {
-		t.Fatal("python hash not verified")
+	// a hash in the format the Python version wrote (built here with the stdlib, not with hashPassword) verifies
+	salt := []byte("0123456789abcdef")
+	dk, _ := pbkdf2.Key(sha256.New, userPW, salt, 1000, 32)
+	pyHash := "pbkdf2_sha256$1000$" + hex.EncodeToString(salt) + "$" + hex.EncodeToString(dk)
+	if !checkPassword(userPW, pyHash) || checkPassword(wrongPW, pyHash) {
+		t.Fatal("python-format hash not verified")
 	}
-	h, _ := hashPassword("pässword")
-	if !checkPassword("pässword", h) || checkPassword("nope", h) {
+	h, _ := hashPassword(userPW + "ä")
+	if !checkPassword(userPW+"ä", h) || checkPassword(wrongPW, h) {
 		t.Fatal("password hash roundtrip")
 	}
 }
@@ -472,14 +494,14 @@ func TestUpstreamsUIAndPerUserRouting(t *testing.T) {
 	}
 
 	// save, list (no password leaked), env upstream protected
-	def["username"], def["password"] = "", "REMOVED"
+	def["username"], def["password"] = "", upPW
 	if code, out = e.api(t, "POST", "/api/upstreams", def); code != 200 {
 		t.Fatal(code, out)
 	}
 	if code, out = e.api(t, "GET", "/api/upstreams", nil); code != 200 || len(out["upstreams"].([]any)) != 2 {
 		t.Fatal(code, out)
 	}
-	if b, _ := json.Marshal(out); strings.Contains(string(b), "REMOVED") {
+	if b, _ := json.Marshal(out); strings.Contains(string(b), upPW) {
 		t.Fatal("password leaked")
 	}
 	// an environment upstream can be edited in the web; the override wins until it is reset
@@ -510,18 +532,18 @@ func TestUpstreamsUIAndPerUserRouting(t *testing.T) {
 	second.mu.Unlock()
 
 	// a user pinned to "backup" that always sends as its own address
-	if code, out = e.api(t, "POST", "/api/users", map[string]any{"username": "carol", "password": "REMOVED",
+	if code, out = e.api(t, "POST", "/api/users", map[string]any{"username": "carol", "password": userPW,
 		"upstreams": []string{"backup"}, "from_address": "carol@example.com", "from_name": "Carol"}); code != 200 {
 		t.Fatal(code, out)
 	}
-	if code, _ = e.api(t, "POST", "/api/users", map[string]any{"username": "dave", "password": "REMOVED",
+	if code, _ = e.api(t, "POST", "/api/users", map[string]any{"username": "dave", "password": userPW,
 		"upstreams": []string{"nope"}}); code != 400 {
 		t.Fatal("unknown upstream accepted")
 	}
 	if code, _ = e.api(t, "DELETE", "/api/upstreams/backup", nil); code != 400 {
 		t.Fatal("in-use upstream deleted")
 	}
-	if err := e.send(t, smtp.PlainAuth("", "carol", "REMOVED", "127.0.0.1"), "orig@example.net", "b@example.org"); err != nil {
+	if err := e.send(t, smtp.PlainAuth("", "carol", userPW, "127.0.0.1"), "orig@example.net", "b@example.org"); err != nil {
 		t.Fatal(err)
 	}
 	if e.fake.count() != 0 || second.count() != 1 {
@@ -543,13 +565,13 @@ func TestUpstreamsUIAndPerUserRouting(t *testing.T) {
 	if code, _ = e.api(t, "POST", "/api/upstreams", def); code != 200 {
 		t.Fatal(code)
 	}
-	if up, _ := e.settings.FindUpstream("backup"); up.PasswordValue != "REMOVED" || up.Enabled {
+	if up, _ := e.settings.FindUpstream("backup"); up.PasswordValue != upPW || up.Enabled {
 		t.Fatalf("password must be kept, upstream disabled: %+v", up)
 	}
 }
 
 func TestEnvUserRoutingAndSendAs(t *testing.T) {
-	e := newEnv(t, t.TempDir(), func(c *Config) { c.RelayUsers = map[string]string{"printer": "REMOVED"} })
+	e := newEnv(t, t.TempDir(), func(c *Config) { c.RelayUsers = map[string]string{"printer": envUserPW} })
 	second := startFake(t)
 	host, port, _ := net.SplitHostPort(second.addr)
 	var p int
@@ -558,7 +580,7 @@ func TestEnvUserRoutingAndSendAs(t *testing.T) {
 		t.Fatal(code, out)
 	}
 	// password / disabling stay in the environment
-	if code, _ := e.api(t, "POST", "/api/users", map[string]any{"username": "printer", "password": "REMOVED"}); code != 400 {
+	if code, _ := e.api(t, "POST", "/api/users", map[string]any{"username": "printer", "password": newPW}); code != 400 {
 		t.Fatal("env password changed via API")
 	}
 	if code, _ := e.api(t, "POST", "/api/users", map[string]any{"username": "printer", "enabled": false}); code != 400 {
@@ -574,7 +596,7 @@ func TestEnvUserRoutingAndSendAs(t *testing.T) {
 	if code, _ := e.api(t, "DELETE", "/api/upstreams/backup", nil); code != 400 {
 		t.Fatal("upstream used by an env user was deleted")
 	}
-	if err := e.send(t, smtp.PlainAuth("", "printer", "REMOVED", "127.0.0.1"), "x@example.net", "b@example.org"); err != nil {
+	if err := e.send(t, smtp.PlainAuth("", "printer", envUserPW, "127.0.0.1"), "x@example.net", "b@example.org"); err != nil {
 		t.Fatal(err)
 	}
 	if e.fake.count() != 0 || second.count() != 1 {
@@ -588,7 +610,7 @@ func TestEnvUserRoutingAndSendAs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info, ok := s2.Verify("printer", "REMOVED"); !ok || info.FromAddress != "print@example.com" || len(info.Upstreams) != 1 {
+	if info, ok := s2.Verify("printer", envUserPW); !ok || info.FromAddress != "print@example.com" || len(info.Upstreams) != 1 {
 		t.Fatalf("%+v %v", info, ok)
 	}
 	_, out := e.api(t, "GET", "/api/settings", nil)
