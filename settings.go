@@ -357,6 +357,10 @@ type RuntimeSettings struct {
 	umu     sync.RWMutex
 	dbUsers map[string]Row
 
+	upmu   sync.RWMutex
+	envUps []Upstream
+	dbUps  []Upstream
+
 	Warnings []string
 }
 
@@ -364,6 +368,13 @@ func newRuntimeSettings(cfg *Config, store *Store) (*RuntimeSettings, error) {
 	s := &RuntimeSettings{store: store, defaults: runtimeDefaults(cfg), envUsers: map[string]string{}, dbUsers: map[string]Row{}}
 	for k, v := range cfg.RelayUsers {
 		s.envUsers[k] = v
+	}
+	for i := range cfg.Upstreams {
+		cfg.Upstreams[i].Source, cfg.Upstreams[i].Enabled, cfg.Upstreams[i].Position = "env", true, i
+	}
+	s.envUps = cfg.Upstreams
+	if err := s.reloadUpstreams(); err != nil {
+		return nil, err
 	}
 	saved, err := store.getSettings()
 	if err != nil {
@@ -552,7 +563,8 @@ func (s *RuntimeSettings) Users() []Row {
 	}
 	sort.Strings(names)
 	for _, u := range names {
-		out = append(out, Row{"username": u, "source": "env", "enabled": true, "note": "from MAILRELAY_RELAY_USERS"})
+		out = append(out, Row{"username": u, "source": "env", "enabled": true, "note": "from MAILRELAY_RELAY_USERS",
+			"upstreams": []string{}, "from_address": "", "from_name": ""})
 	}
 	dn := make([]string, 0, len(s.dbUsers))
 	for u := range s.dbUsers {
@@ -567,20 +579,47 @@ func (s *RuntimeSettings) Users() []Row {
 			}
 		}
 		r["source"] = "db"
+		r["upstreams"] = append([]string{}, splitNames(s.dbUsers[u]["upstreams"])...)
+		for _, k := range []string{"from_address", "from_name"} {
+			if v, _ := r[k].(string); v == "" {
+				r[k] = ""
+			}
+		}
 		out = append(out, r)
 	}
 	return out
 }
 
-func (s *RuntimeSettings) SaveUser(username string, password *string, enabled any, note, by string) error {
-	username = strings.TrimSpace(username)
+type UserInput struct {
+	Username    string
+	Password    *string
+	Enabled     any
+	Note        string
+	Upstreams   *[]string // nil keeps the current value; empty = all upstreams
+	FromAddress *string   // nil keeps the current value; empty = no per-user rewrite
+	FromName    *string
+}
+
+func splitNames(v any) []string {
+	str, _ := v.(string)
+	var out []string
+	for _, n := range strings.Split(str, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func (s *RuntimeSettings) SaveUser(in UserInput, by string) error {
+	username, password, note := strings.TrimSpace(in.Username), in.Password, in.Note
 	if !usernameRE.MatchString(username) {
 		return verr("username: 1-64 characters, letters, digits and . _ @ + -")
 	}
 	if _, ok := s.envUsers[username]; ok {
 		return verr("'%s' is defined in MAILRELAY_RELAY_USERS and can only be changed there", username)
 	}
-	en, err := toBool(enabled)
+	en, err := toBool(in.Enabled)
 	if err != nil {
 		return verr("%v", err)
 	}
@@ -602,6 +641,32 @@ func (s *RuntimeSettings) SaveUser(username string, password *string, enabled an
 	default:
 		return verr("password is required for a new user")
 	}
+	ups := splitNames(existing["upstreams"])
+	if in.Upstreams != nil {
+		ups = nil
+		for _, n := range *in.Upstreams {
+			if n = strings.TrimSpace(n); n != "" && !contains(ups, n) {
+				if _, ok := s.FindUpstream(n); !ok {
+					return verr("upstream '%s' does not exist", n)
+				}
+				ups = append(ups, n)
+			}
+		}
+	}
+	fromAddr, _ := existing["from_address"].(string)
+	if in.FromAddress != nil {
+		fromAddr = strings.TrimSpace(*in.FromAddress)
+		if fromAddr != "" && !emailRE.MatchString(fromAddr) {
+			return verr("from_address: is not a valid email address")
+		}
+	}
+	fromName, _ := existing["from_name"].(string)
+	if in.FromName != nil {
+		fromName = strings.TrimSpace(*in.FromName)
+		if r := []rune(fromName); len(r) > 200 {
+			fromName = string(r[:200])
+		}
+	}
 	if existing != nil && existing["enabled"].(bool) && !en {
 		if err := s.guardLastUser(username); err != nil {
 			return err
@@ -610,7 +675,7 @@ func (s *RuntimeSettings) SaveUser(username string, password *string, enabled an
 	if r := []rune(note); len(r) > 200 {
 		note = string(r[:200])
 	}
-	if err := s.store.upsertRelayUser(username, pwHash, en, note); err != nil {
+	if err := s.store.upsertRelayUser(username, pwHash, en, note, strings.Join(ups, ","), fromAddr, fromName); err != nil {
 		return err
 	}
 	if err := s.reloadUsers(); err != nil {
@@ -661,9 +726,20 @@ func (s *RuntimeSettings) guardLastUser(username string) error {
 	return nil
 }
 
-func (s *RuntimeSettings) Verify(login, password string) bool {
+// UserInfo is what the SMTP session needs to know about a logged-in user.
+type UserInfo struct {
+	Name        string
+	Upstreams   []string // empty = all upstreams
+	FromAddress string   // non-empty = rewrite envelope sender + From: for this user
+	FromName    string
+}
+
+func (s *RuntimeSettings) Verify(login, password string) (*UserInfo, bool) {
 	if expected, ok := s.envUsers[login]; ok {
-		return subtle.ConstantTimeCompare([]byte(expected), []byte(password)) == 1
+		if subtle.ConstantTimeCompare([]byte(expected), []byte(password)) == 1 {
+			return &UserInfo{Name: login}, true
+		}
+		return nil, false
 	}
 	s.umu.RLock()
 	u := s.dbUsers[login]
@@ -676,8 +752,10 @@ func (s *RuntimeSettings) Verify(login, password string) bool {
 				cur["last_login_utc"] = ts
 			}
 			s.umu.Unlock()
-			return true
+			fa, _ := u["from_address"].(string)
+			fn, _ := u["from_name"].(string)
+			return &UserInfo{Name: login, Upstreams: splitNames(u["upstreams"]), FromAddress: fa, FromName: fn}, true
 		}
 	}
-	return false
+	return nil, false
 }

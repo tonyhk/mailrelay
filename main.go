@@ -48,7 +48,7 @@ func serve(cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	engine, err := newEngine(cfg, store, newSender(cfg, store), settings)
+	engine, err := newEngine(cfg, store, newSender(cfg, store, settings), settings)
 	if err != nil {
 		return err
 	}
@@ -78,10 +78,18 @@ func serve(cfg *Config) error {
 	rt := settings.RT()
 	logf("mailrelay %s: SMTP relay on :%d, overview on :%d", version, cfg.SMTPListenPort, cfg.WebListenPort)
 	var ups []string
-	for _, u := range cfg.Upstreams {
-		ups = append(ups, fmt.Sprintf("%s=%s:%d/%s", u.Name, u.Host, u.Port, u.Security))
+	for _, u := range settings.Upstreams() {
+		off := ""
+		if !u.Enabled {
+			off = " (disabled)"
+		}
+		ups = append(ups, fmt.Sprintf("%s=%s:%d/%s%s", u.Name, u.Host, u.Port, u.Security, off))
 	}
-	logf("  upstreams: %s", strings.Join(ups, ", "))
+	if len(ups) == 0 {
+		logf("  upstreams: none yet - add one in the web UI (Upstreams) or set SMTP_1_HOST")
+	} else {
+		logf("  upstreams: %s", strings.Join(ups, ", "))
+	}
 	if ti := cfg.TLSInfo; ti != nil {
 		names := strings.Join(ti.Names, ", ")
 		if names == "" {

@@ -36,11 +36,19 @@ type Upstream struct {
 	PasswordEnv string `toml:"password_env"`
 	Timeout     int    `toml:"timeout"`
 	VerifyTLS   bool   `toml:"verify_tls"`
+
+	// not from the config file: set for upstreams managed in the web UI
+	Source        string `toml:"-"` // env | db
+	Enabled       bool   `toml:"-"`
+	Position      int    `toml:"-"`
+	PasswordValue string `toml:"-"`
 }
+
+func (u Upstream) HasPassword() bool { return u.PasswordEnv != "" || u.PasswordValue != "" }
 
 func (u Upstream) Password() (string, error) {
 	if u.PasswordEnv == "" {
-		return "", nil
+		return u.PasswordValue, nil
 	}
 	v, ok, err := readSecret(u.PasswordEnv)
 	if err != nil {
@@ -108,9 +116,6 @@ func defaultConfig() *Config {
 }
 
 func (c *Config) validate(strict bool) error {
-	if strict && len(c.Upstreams) == 0 {
-		return fmt.Errorf("config: at least one upstream is required (SMTP_1_HOST ...)")
-	}
 	for _, u := range c.Upstreams {
 		if u.Security != "starttls" && u.Security != "ssl" && u.Security != "none" {
 			return fmt.Errorf("upstream '%s': security must be starttls, ssl or none", u.Name)

@@ -99,7 +99,7 @@ func (w *webApp) authorized(rw http.ResponseWriter, r *http.Request) (string, bo
 func (w *webApp) configSummary() Row {
 	rt := w.settings.RT()
 	ups := []Row{}
-	for i, u := range w.cfg.Upstreams {
+	for i, u := range w.settings.ActiveUpstreams() {
 		ups = append(ups, Row{"order": i + 1, "name": u.Name, "host": u.Host, "port": u.Port,
 			"security": u.Security, "username": u.Username})
 	}
@@ -144,7 +144,7 @@ func (w *webApp) route(rw http.ResponseWriter, r *http.Request) {
 		w.get(rw, r, path)
 		return
 	}
-	if strings.HasPrefix(path, "/api/settings") || strings.HasPrefix(path, "/api/users") {
+	if strings.HasPrefix(path, "/api/settings") || strings.HasPrefix(path, "/api/users") || strings.HasPrefix(path, "/api/upstreams") {
 		if r.Method == http.MethodPut || r.Method == http.MethodPost || r.Method == http.MethodDelete {
 			w.settingsWrite(rw, r, path)
 			return
@@ -163,6 +163,10 @@ func (w *webApp) fail(rw http.ResponseWriter, err error) {
 
 func (w *webApp) get(rw http.ResponseWriter, r *http.Request, path string) {
 	q := r.URL.Query()
+	if path == "/favicon.ico" {
+		rw.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if path == "/health" {
 		w.json(rw, 200, Row{"ok": true})
 		return
@@ -214,6 +218,8 @@ func (w *webApp) get(rw http.ResponseWriter, r *http.Request, path string) {
 		}
 	case path == "/api/settings":
 		w.settingsPayload(rw, 200)
+	case path == "/api/upstreams":
+		w.upstreamsPayload(rw, 200)
 	case path == "/api/attempts":
 		limit, err := qInt(q, "limit", 100)
 		if err != nil {
@@ -327,7 +333,52 @@ func (w *webApp) settingsWrite(rw http.ResponseWriter, r *http.Request, path str
 		if e, ok := req["enabled"]; ok {
 			enabled = e
 		}
-		err = w.settings.SaveUser(str("username"), pw, enabled, str("note"), by)
+		in := UserInput{Username: str("username"), Password: pw, Enabled: enabled, Note: str("note")}
+		if v, ok := req["upstreams"]; ok {
+			names, ok := strList(v)
+			if !ok {
+				w.json(rw, 400, Row{"error": "upstreams must be a list of names"})
+				return
+			}
+			in.Upstreams = &names
+			if names == nil {
+				in.Upstreams = &[]string{}
+			}
+		}
+		if v, ok := req["from_address"].(string); ok {
+			in.FromAddress = &v
+		}
+		if v, ok := req["from_name"].(string); ok {
+			in.FromName = &v
+		}
+		err = w.settings.SaveUser(in, by)
+	case r.Method == http.MethodPost && path == "/api/upstreams":
+		var u Upstream
+		var pw *string
+		if u, pw, err = upstreamFromReq(req); err == nil {
+			err = w.settings.SaveUpstream(u, pw, by)
+		}
+		if err == nil {
+			w.upstreamsPayload(rw, 200)
+			return
+		}
+	case r.Method == http.MethodPost && path == "/api/upstreams/test":
+		up, terr := w.upstreamForTest(req)
+		if terr != nil {
+			err = terr
+			break
+		}
+		w.json(rw, 200, w.engine.sender.test(up))
+		return
+	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/api/upstreams/"):
+		name := path[len("/api/upstreams/"):]
+		if u, e := url.PathUnescape(name); e == nil {
+			name = u
+		}
+		if err = w.settings.DeleteUpstream(name, by); err == nil {
+			w.upstreamsPayload(rw, 200)
+			return
+		}
 	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/api/users/"):
 		name := path[len("/api/users/"):]
 		if u, e := url.PathUnescape(name); e == nil {
@@ -456,8 +507,11 @@ func (w *webApp) post(rw http.ResponseWriter, r *http.Request, path string) {
 			return
 		}
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		code, enh, text, rid := w.engine.accept(msg.Raw, rt.FromAddress, msg.Rcpts,
-			ClientInfo{Source: "api", ClientIP: host}, str("upstream"))
+		ci := ClientInfo{Source: "api", ClientIP: host}
+		if u := str("upstream"); u != "" {
+			ci.Upstreams = []string{u}
+		}
+		code, enh, text, rid := w.engine.accept(msg.Raw, rt.FromAddress, msg.Rcpts, ci)
 		m, _ := w.store.getMessage(rid)
 		status := 200
 		if code != 250 {
@@ -467,4 +521,95 @@ func (w *webApp) post(rw http.ResponseWriter, r *http.Request, path string) {
 	default:
 		w.json(rw, 404, Row{"error": "not found"})
 	}
+}
+
+func (w *webApp) upstreamsPayload(rw http.ResponseWriter, code int) {
+	list := []Row{}
+	for _, u := range w.settings.Upstreams() {
+		list = append(list, UpstreamView(u))
+	}
+	w.json(rw, code, Row{"upstreams": list})
+}
+
+func reqInt(req map[string]any, k string) (int, error) {
+	v, ok := req[k]
+	if !ok || v == nil || v == "" {
+		return 0, nil
+	}
+	n, err := toInt(v)
+	if err != nil {
+		return 0, verr("%s: %v", k, err)
+	}
+	return n, nil
+}
+
+func reqBool(req map[string]any, k string, def bool) (bool, error) {
+	v, ok := req[k]
+	if !ok || v == nil {
+		return def, nil
+	}
+	b, err := toBool(v)
+	if err != nil {
+		return false, verr("%s: %v", k, err)
+	}
+	return b, nil
+}
+
+// upstreamFromReq reads an upstream definition from a JSON body. A missing password (nil) means "keep the stored one".
+func upstreamFromReq(req map[string]any) (Upstream, *string, error) {
+	str := func(k string) string { s, _ := req[k].(string); return s }
+	var u Upstream
+	var err error
+	u.Name, u.Host, u.Security, u.Username = str("name"), str("host"), str("security"), str("username")
+	if u.Port, err = reqInt(req, "port"); err != nil {
+		return u, nil, err
+	}
+	if u.Timeout, err = reqInt(req, "timeout"); err != nil {
+		return u, nil, err
+	}
+	if u.Position, err = reqInt(req, "position"); err != nil {
+		return u, nil, err
+	}
+	if u.VerifyTLS, err = reqBool(req, "verify_tls", true); err != nil {
+		return u, nil, err
+	}
+	if u.Enabled, err = reqBool(req, "enabled", true); err != nil {
+		return u, nil, err
+	}
+	var pw *string
+	if p, ok := req["password"].(string); ok {
+		pw = &p
+	}
+	return u, pw, nil
+}
+
+// upstreamForTest builds the upstream to test: either a saved one by name, or the form contents
+// (with the stored password when the form leaves it blank).
+func (w *webApp) upstreamForTest(req map[string]any) (Upstream, error) {
+	name, _ := req["name"].(string)
+	if host, _ := req["host"].(string); strings.TrimSpace(host) == "" {
+		u, ok := w.settings.FindUpstream(name)
+		if !ok {
+			return u, verr("upstream '%s' does not exist", name)
+		}
+		return u, nil
+	}
+	u, pw, err := upstreamFromReq(req)
+	if err != nil {
+		return u, err
+	}
+	if u.Name == "" {
+		u.Name = "test"
+	}
+	saved, hasSaved := w.settings.FindUpstream(u.Name)
+	if err := ValidateUpstream(&u); err != nil {
+		return u, err
+	}
+	switch {
+	case pw != nil && *pw != "":
+		u.PasswordValue = *pw
+	case hasSaved:
+		u.PasswordEnv, u.PasswordValue = saved.PasswordEnv, saved.PasswordValue
+	}
+	return u, nil
 }

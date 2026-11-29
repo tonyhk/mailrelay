@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/textproto"
+	"sort"
 	"strings"
 	"time"
 )
@@ -130,11 +131,136 @@ func upstreamTLS(u Upstream) *tls.Config {
 }
 
 type Sender struct {
-	cfg   *Config
-	store *Store
+	cfg      *Config
+	store    *Store
+	settings *RuntimeSettings
 }
 
-func newSender(cfg *Config, store *Store) *Sender { return &Sender{cfg, store} }
+func newSender(cfg *Config, store *Store, settings *RuntimeSettings) *Sender {
+	return &Sender{cfg, store, settings}
+}
+
+// upInfo is what we learn about the upstream while connecting.
+type upInfo struct{ ip, banner, tlsVer string }
+
+// open connects, negotiates TLS and logs in. On error it returns the stage that failed; info is filled as far as it got.
+// The caller owns c.conn and must close it.
+func (s *Sender) open(up Upstream, c *smtpClient, info *upInfo) (stage string, err error) {
+	stage = "connect"
+	conn, err := (&net.Dialer{Timeout: c.timeout}).Dial("tcp", net.JoinHostPort(up.Host, fmt.Sprint(up.Port)))
+	if err != nil {
+		return stage, err
+	}
+	if h, _, err := net.SplitHostPort(conn.RemoteAddr().String()); err == nil {
+		info.ip = h
+	}
+	if up.Security == "ssl" {
+		tc := tls.Client(conn, upstreamTLS(up))
+		conn.SetDeadline(time.Now().Add(c.timeout))
+		if err := tc.Handshake(); err != nil {
+			conn.Close()
+			return stage, err
+		}
+		c.tlsVer = tlsVersionName(tc.ConnectionState().Version)
+		conn = tc
+	}
+	c.setConn(conn)
+	code, msg, err := c.read()
+	if err != nil {
+		return stage, err
+	}
+	if code != 220 {
+		return stage, &respError{code, msg}
+	}
+	info.banner = msg
+	if err := c.ehlo(s.cfg.Hostname); err != nil {
+		return stage, err
+	}
+	if up.Security == "starttls" {
+		stage = "starttls"
+		if _, ok := c.exts["starttls"]; !ok {
+			return stage, fmt.Errorf("STARTTLS extension not supported by server.")
+		}
+		code, msg, err := c.cmd("STARTTLS")
+		if err != nil {
+			return stage, err
+		}
+		if code != 220 {
+			return stage, &respError{code, msg}
+		}
+		tc := tls.Client(c.conn, upstreamTLS(up))
+		c.arm()
+		if err := tc.Handshake(); err != nil {
+			return stage, err
+		}
+		c.tlsVer = tlsVersionName(tc.ConnectionState().Version)
+		c.setConn(tc)
+		if err := c.ehlo(s.cfg.Hostname); err != nil {
+			return stage, err
+		}
+	}
+	info.tlsVer = c.tlsVer
+	if up.Username != "" {
+		stage = "auth"
+		if err := s.login(c, up); err != nil {
+			return stage, err
+		}
+	}
+	return "", nil
+}
+
+// TestResult is the outcome of a connection test (no mail is sent).
+type TestResult struct {
+	OK         bool     `json:"ok"`
+	Stage      string   `json:"stage,omitempty"` // where it failed: connect | starttls | auth
+	Error      string   `json:"error,omitempty"`
+	IP         string   `json:"ip,omitempty"`
+	Banner     string   `json:"banner,omitempty"`
+	TLSVersion string   `json:"tls_version,omitempty"`
+	Auth       string   `json:"auth,omitempty"` // ok | skipped (no username) | failed
+	Extensions []string `json:"extensions,omitempty"`
+	DurationMS int      `json:"duration_ms"`
+}
+
+// test connects to the upstream, negotiates TLS and logs in, then quits without sending anything.
+func (s *Sender) test(up Upstream) *TestResult {
+	start := time.Now()
+	c := &smtpClient{timeout: time.Duration(up.Timeout) * time.Second}
+	if c.timeout <= 0 {
+		c.timeout = 30 * time.Second
+	}
+	var info upInfo
+	stage, err := s.open(up, c, &info)
+	res := &TestResult{IP: info.ip, Banner: info.banner, TLSVersion: info.tlsVer}
+	if c.conn != nil {
+		c.conn.SetDeadline(time.Now().Add(2 * time.Second))
+		c.tp.PrintfLine("QUIT")
+		c.conn.Close()
+	}
+	for k := range c.exts {
+		res.Extensions = append(res.Extensions, strings.ToUpper(k))
+	}
+	sort.Strings(res.Extensions)
+	res.DurationMS = int(time.Since(start) / time.Millisecond)
+	if err != nil {
+		res.Stage = stage
+		if re, ok := err.(*respError); ok {
+			res.Error = fmt.Sprintf("%d %s", re.Code, collapse(re.Text))
+		} else {
+			res.Error = err.Error()
+		}
+		if stage == "auth" {
+			res.Auth = "failed"
+		}
+		return res
+	}
+	res.OK = true
+	res.Auth = "skipped (no username)"
+	if up.Username != "" {
+		res.Auth = "ok"
+	}
+	return res
+}
 
 func (s *Sender) attempt(up Upstream, raw []byte, mailFrom string, rcpts []string, meta Meta, attempt int) *SendRecord {
 	rec := &SendRecord{
@@ -172,70 +298,23 @@ func (s *Sender) attempt(up Upstream, raw []byte, mailFrom string, rcpts []strin
 		return rec
 	}
 
-	addr := net.JoinHostPort(up.Host, fmt.Sprint(up.Port))
-	conn, err := (&net.Dialer{Timeout: c.timeout}).Dial("tcp", addr)
+	var info upInfo
+	st, err := s.open(up, c, &info)
+	if info.ip != "" {
+		rec.UpstreamIP = sp(info.ip)
+	}
+	if info.banner != "" {
+		rec.ServerBanner = sp(info.banner)
+	}
+	if info.tlsVer != "" {
+		rec.TLSVersion = sp(info.tlsVer)
+	}
 	if err != nil {
+		stage = st
 		return fail(err)
 	}
-	rec.UpstreamIP = nil
-	if h, _, err := net.SplitHostPort(conn.RemoteAddr().String()); err == nil {
-		rec.UpstreamIP = sp(h)
-	}
-	if up.Security == "ssl" {
-		tc := tls.Client(conn, upstreamTLS(up))
-		conn.SetDeadline(time.Now().Add(c.timeout))
-		if err := tc.Handshake(); err != nil {
-			conn.Close()
-			return fail(err)
-		}
-		c.tlsVer = tlsVersionName(tc.ConnectionState().Version)
-		conn = tc
-	}
-	c.setConn(conn)
-	code, msg, err := c.read()
-	if err != nil {
-		return fail(err)
-	}
-	if code == 220 {
-		rec.ServerBanner = sp(msg)
-	} else {
-		return fail(&respError{code, msg})
-	}
-	if err := c.ehlo(s.cfg.Hostname); err != nil {
-		return fail(err)
-	}
-	if up.Security == "starttls" {
-		stage = "starttls"
-		if _, ok := c.exts["starttls"]; !ok {
-			return fail(fmt.Errorf("STARTTLS extension not supported by server."))
-		}
-		code, msg, err := c.cmd("STARTTLS")
-		if err != nil {
-			return fail(err)
-		}
-		if code != 220 {
-			return fail(&respError{code, msg})
-		}
-		tc := tls.Client(c.conn, upstreamTLS(up))
-		c.arm()
-		if err := tc.Handshake(); err != nil {
-			return fail(err)
-		}
-		c.tlsVer = tlsVersionName(tc.ConnectionState().Version)
-		c.setConn(tc)
-		if err := c.ehlo(s.cfg.Hostname); err != nil {
-			return fail(err)
-		}
-	}
-	if c.tlsVer != "" {
-		rec.TLSVersion = sp(c.tlsVer)
-	}
-	if up.Username != "" {
-		stage = "auth"
-		if err := s.login(c, up); err != nil {
-			return fail(err)
-		}
-	}
+	var code int
+	var msg string
 
 	stage = "mail"
 	opts := ""
@@ -367,17 +446,35 @@ func isASCII(s string) bool {
 }
 
 // deliver tries the upstream servers in order. A 5xx on RCPT/DATA is permanent; anything else moves on.
-func (s *Sender) deliver(raw []byte, mailFrom string, rcpts []string, meta Meta, attempt int, upstream string) *Delivery {
+func (s *Sender) deliver(raw []byte, mailFrom string, rcpts []string, meta Meta, attempt int, names []string) *Delivery {
+	all := s.settings.ActiveUpstreams()
 	ups := []Upstream{}
-	for _, u := range s.cfg.Upstreams {
-		if upstream == "" || u.Name == upstream {
-			ups = append(ups, u)
+	if len(names) == 0 {
+		ups = all
+	} else {
+		for _, n := range names { // the order given is the order tried
+			for _, u := range all {
+				if u.Name == n {
+					ups = append(ups, u)
+				}
+			}
 		}
 	}
-	if len(ups) == 0 {
-		ups = s.cfg.Upstreams
-	}
 	d := &Delivery{}
+	if len(ups) == 0 {
+		why := "no upstream SMTP server is configured"
+		if len(names) > 0 {
+			why = "none of the upstreams " + strings.Join(names, ", ") + " exists or is enabled"
+		}
+		rec := &SendRecord{TimestampUTC: nowISO(), UpstreamName: "-", UpstreamHost: "-", Status: "failed",
+			MailFrom: sp(mailFrom), RcptTo: sp(strings.Join(rcpts, ", ")), SizeBytes: ip(len(raw)),
+			Source: meta.Source, RelayID: sp(meta.RelayID), Attempt: attempt, ClientIP: meta.ClientIP,
+			ClientHelo: meta.ClientHelo, ClientUser: meta.ClientUser, Subject: sp(meta.Subject),
+			MessageID: meta.MessageID, InReplyTo: meta.InReplyTo, Error: sp("connect: " + why), DurationMS: ip(0)}
+		s.store.writeAttempt(rec)
+		d.Attempts, d.Final = []*SendRecord{rec}, rec
+		return d
+	}
 	for _, up := range ups {
 		rec := s.attempt(up, raw, mailFrom, rcpts, meta, attempt)
 		if _, err := s.store.writeAttempt(rec); err != nil {

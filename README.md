@@ -46,12 +46,12 @@ Log in with `MAILRELAY_ADMIN_USER` / `MAILRELAY_ADMIN_PASSWORD`. It shows:
 - **Top clients:** by IP and SMTP user.
 - **Message list:** searchable and filterable; click a message to see its path (client → relay → upstream → recipients) and every attempt.
 - **Retry queue now** button.
-- **Settings** button: change relay settings at runtime (see below).
+- **Upstreams**, **Users** and **Settings** pages: manage everything below without a restart.
 
 Refreshes every 10 s.
 
 ### Changing settings without a restart
-The **Settings** dialog (or the `/api/settings` and `/api/users` API) changes these live; the next SMTP command
+The **Settings** page (or the `/api/settings` and `/api/users` API) changes these live; the next SMTP command
 uses the new value:
 
 | setting | env default |
@@ -72,8 +72,21 @@ stored with a salted PBKDF2 hash. Every change is logged as `[settings] <who> se
 Guards: `0.0.0.0/0` / `::/0` are refused (open relay), and "require login" cannot be turned on, nor the
 last enabled user disabled/deleted, while that would lock every client out.
 
-Ports, TLS certificates, upstream servers, max message size, storage paths and the admin login still come
+Ports, hostname, TLS certificates, max message size, storage paths and the admin login still come
 from env / config.toml only and need a restart.
+
+#### Upstream SMTP servers (web page)
+The **Upstreams** page adds, edits, disables, reorders and deletes upstream servers. **Test connection** connects,
+negotiates TLS and logs in (no mail is sent) and shows the server IP, banner, TLS version and AUTH result, and which
+step failed. Upstreams from `SMTP_n_*` / `config.toml` are shown read-only and are always tried first; the ones from the
+web are tried after them in the order you set. Passwords entered in the UI are stored in the database (`data/mailrelay.db`)
+and are never returned by the API, so protect that volume. The relay can start with no upstream at all and be set up
+from the web page. API: `GET/POST /api/upstreams`, `POST /api/upstreams/test`, `DELETE /api/upstreams/<name>`.
+
+#### Per-user routing and sender
+Each relay user created in the web UI can be limited to chosen upstreams (tried in the order given; empty = all) and can
+have its own **Send as** address/name: envelope sender and `From:` are rewritten to it and the original `From` becomes
+`Reply-To`. This overrides the global rewrite setting. An upstream cannot be deleted while a user is bound to it.
 
 ```bash
 curl -u admin:$PW http://host:8080/api/settings

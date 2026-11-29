@@ -131,11 +131,14 @@ func headerValues(raw []byte) (subject string, msgID, inReplyTo *string) {
 
 // ---------------------------------------------------------------- engine
 type ClientInfo struct {
-	Source     string // relay | api
-	ClientIP   string
-	ClientHelo string
-	ClientUser string
-	ClientTLS  bool
+	Source      string // relay | api
+	ClientIP    string
+	ClientHelo  string
+	ClientUser  string
+	ClientTLS   bool
+	Upstreams   []string // restrict delivery to these upstreams (empty = all, in order)
+	RewriteTo   string   // per-user From address (overrides the global rewrite)
+	RewriteName string
 }
 
 type queueItem struct {
@@ -145,7 +148,18 @@ type queueItem struct {
 	Attempt   int      `json:"attempt"`
 	FirstSeen float64  `json:"first_seen"`
 	NextTry   float64  `json:"next_try"`
-	Upstream  *string  `json:"upstream"`
+	Upstream  *string  `json:"upstream,omitempty"` // older queue files: a single upstream name
+	Upstreams []string `json:"upstreams,omitempty"`
+}
+
+func (q queueItem) upstreamNames() []string {
+	if len(q.Upstreams) > 0 {
+		return q.Upstreams
+	}
+	if q.Upstream != nil && *q.Upstream != "" {
+		return []string{*q.Upstream}
+	}
+	return nil
 }
 
 type queuedEntry struct {
@@ -173,7 +187,7 @@ func unixNow() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 
 // accept takes a message in, tries to deliver it now, queues it if upstream is temporarily unavailable.
 // It returns the SMTP answer for the client.
-func (e *Engine) accept(raw []byte, mailFrom string, rcpts []string, client ClientInfo, upstream string) (int, smtp.EnhancedCode, string, string) {
+func (e *Engine) accept(raw []byte, mailFrom string, rcpts []string, client ClientInfo) (int, smtp.EnhancedCode, string, string) {
 	rt := e.settings.RT()
 	relayID := newRelayID()
 	raw = normalizeCRLF(raw)
@@ -181,9 +195,14 @@ func (e *Engine) accept(raw []byte, mailFrom string, rcpts []string, client Clie
 	if client.Source == "" {
 		client.Source = "relay"
 	}
-	if rt.RewriteFrom && client.Source == "relay" {
-		raw = rewriteFromHeader(raw, rt.FromAddress, rt.FromName)
-		mailFrom = rt.FromAddress
+	if client.Source == "relay" {
+		if client.RewriteTo != "" { // this user always sends as its own address
+			raw = rewriteFromHeader(raw, client.RewriteTo, client.RewriteName)
+			mailFrom = client.RewriteTo
+		} else if rt.RewriteFrom {
+			raw = rewriteFromHeader(raw, rt.FromAddress, rt.FromName)
+			mailFrom = rt.FromAddress
+		}
 	}
 	proto := "ESMTP"
 	if client.ClientTLS {
@@ -222,13 +241,13 @@ func (e *Engine) accept(raw []byte, mailFrom string, rcpts []string, client Clie
 		logf("[store] cannot record message: %v", err)
 		return 451, smtp.EnhancedCode{4, 3, 0}, "Temporary relay error, try again later", relayID
 	}
-	return e.try(relayID, raw, mailFrom, rcpts, meta, 1, unixNow(), upstream)
+	return e.try(relayID, raw, mailFrom, rcpts, meta, 1, unixNow(), client.Upstreams)
 }
 
 func (e *Engine) try(relayID string, raw []byte, mailFrom string, rcpts []string, meta Meta, attempt int,
-	firstSeen float64, upstream string) (int, smtp.EnhancedCode, string, string) {
+	firstSeen float64, upstreams []string) (int, smtp.EnhancedCode, string, string) {
 	rt := e.settings.RT()
-	d := e.sender.deliver(raw, mailFrom, rcpts, meta, attempt, upstream)
+	d := e.sender.deliver(raw, mailFrom, rcpts, meta, attempt, upstreams)
 	f := d.Final
 	common := Row{"attempts": attempt, "upstream_name": f.UpstreamName, "upstream_host": f.UpstreamHost,
 		"upstream_ip": f.UpstreamIP, "smtp_code": f.SMTPCode, "smtp_response": f.SMTPResponse,
@@ -268,7 +287,7 @@ func (e *Engine) try(relayID string, raw []byte, mailFrom string, rcpts []string
 	idx := min(attempt-1, len(rt.RetryMinutes)-1)
 	nxt := unixNow() + float64(rt.RetryMinutes[idx]*60)
 	if err := e.spool(relayID, raw, queueItem{MailFrom: mailFrom, Rcpts: rcpts, Meta: meta, Attempt: attempt,
-		FirstSeen: firstSeen, NextTry: nxt, Upstream: nonEmpty(upstream)}); err != nil {
+		FirstSeen: firstSeen, NextTry: nxt, Upstreams: upstreams}); err != nil {
 		logf("[queue] cannot spool %s: %v", relayID, err)
 		e.store.updateMessage(relayID, with("sending"))
 		return 451, smtp.EnhancedCode{4, 3, 0}, "Temporary relay error, try again later", relayID
@@ -333,11 +352,7 @@ func (e *Engine) processQueue(force bool, only string) int {
 			e.unspool(it.RelayID)
 			continue
 		}
-		up := ""
-		if it.Upstream != nil {
-			up = *it.Upstream
-		}
-		e.try(it.RelayID, raw, it.MailFrom, it.Rcpts, it.Meta, it.Attempt+1, it.FirstSeen, up)
+		e.try(it.RelayID, raw, it.MailFrom, it.Rcpts, it.Meta, it.Attempt+1, it.FirstSeen, it.upstreamNames())
 		n++
 	}
 	return n
@@ -379,6 +394,7 @@ type session struct {
 	conn   *smtp.Conn
 	authed bool
 	user   string
+	info   *UserInfo
 	from   string
 	rcpts  []string
 }
@@ -394,8 +410,8 @@ func (s *session) AuthMechanisms() []string { return []string{sasl.Plain, sasl.L
 
 func (s *session) Auth(mech string) (sasl.Server, error) {
 	verify := func(login, pw string) error {
-		if s.b.settings.Verify(login, pw) {
-			s.authed, s.user = true, login
+		if info, ok := s.b.settings.Verify(login, pw); ok {
+			s.authed, s.user, s.info = true, login, info
 			return nil
 		}
 		logf("[smtp] AUTH failed for '%s' from %s", login, s.clientIP())
@@ -483,6 +499,9 @@ func (s *session) Data(r io.Reader) error {
 	_, isTLS := s.conn.TLSConnectionState()
 	client := ClientInfo{Source: "relay", ClientIP: s.clientIP(), ClientHelo: s.conn.Hostname(),
 		ClientUser: s.user, ClientTLS: isTLS}
+	if s.info != nil {
+		client.Upstreams, client.RewriteTo, client.RewriteName = s.info.Upstreams, s.info.FromAddress, s.info.FromName
+	}
 	var (
 		code int
 		enh  smtp.EnhancedCode
@@ -495,7 +514,7 @@ func (s *session) Data(r io.Reader) error {
 				code, enh, text = 451, smtp.EnhancedCode{4, 3, 0}, "Temporary relay error, try again later"
 			}
 		}()
-		code, enh, text, _ = s.b.engine.accept(raw, s.from, append([]string(nil), s.rcpts...), client, "")
+		code, enh, text, _ = s.b.engine.accept(raw, s.from, append([]string(nil), s.rcpts...), client)
 	}()
 	return &smtp.SMTPError{Code: code, EnhancedCode: enh, Message: text}
 }

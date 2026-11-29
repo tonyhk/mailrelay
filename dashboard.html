@@ -95,51 +95,193 @@
   .ok-text { color: var(--ok); }
   h4.sec { margin: 18px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
   h4.sec:first-child { margin-top: 0; }
+  nav { display: flex; gap: 4px; }
+  nav a { padding: 6px 12px; border-radius: 8px; color: var(--muted); text-decoration: none; font-weight: 500; }
+  nav a:hover { color: var(--ink); background: var(--bg); }
+  nav a.on { color: var(--accent); background: var(--bg); }
+  .page { display: none; } .page.on { display: block; }
+  .pagehead { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; }
+  .pagehead h2 { margin: 0; font-size: 18px; }
+  .pagehead p { margin: 0; color: var(--muted); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }
+  .panel h3 { margin: 0 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+  .form { display: grid; grid-template-columns: 220px minmax(0, 520px); gap: 10px 18px; align-items: start; }
+  .form > label { padding-top: 7px; }
+  .form input[type=text], .form input[type=number], .form input[type=password], .form input[type=email], .form select, .form textarea {
+    width: 100%; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--bg); color: var(--ink); font: inherit; }
+  .form textarea { font-family: var(--mono); font-size: 12.5px; min-height: 84px; resize: vertical; }
+  .form input[readonly] { opacity: .65; }
+  .form .hint, .hint { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  .hint a { color: var(--accent); cursor: pointer; }
+  .checks { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; }
+  .actions { display: flex; gap: 8px; margin-top: 16px; align-items: center; flex-wrap: wrap; }
+  button.primary { border: 1px solid var(--accent); background: var(--accent); color: #fff; padding: 6px 16px; border-radius: 8px;
+                   cursor: pointer; font: inherit; font-size: 13px; }
+  button.danger:hover { border-color: var(--bad); color: var(--bad); }
+  .badge { font-size: 11px; color: var(--warn); background: var(--warn-bg); padding: 0 6px; border-radius: 99px; margin-left: 6px; }
+  .msgline { min-height: 20px; margin: 8px 0; }
+  .ok-text { color: var(--ok); }
+  .result { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin-top: 12px; background: var(--bg); }
+  .result.ok { border-color: var(--ok); } .result.bad { border-color: var(--bad); }
+  .result .kv { margin: 8px 0 0; }
+  a.link { color: var(--accent); cursor: pointer; text-decoration: none; }
+  td.actions-cell { white-space: nowrap; text-align: right; }
 </style>
 </head>
 <body>
 <header>
   <h1>mailrelay <span id="host"></span></h1>
+  <nav id="nav">
+    <a href="#/" data-p="overview">Overview</a>
+    <a href="#/upstreams" data-p="upstreams">Upstreams</a>
+    <a href="#/users" data-p="users">Users</a>
+    <a href="#/settings" data-p="settings">Settings</a>
+  </nav>
   <div class="listen" id="listen"></div>
   <div class="spacer"></div>
   <div class="live"><span class="dot" id="dot"></span><span id="updated">loading…</span></div>
-  <button class="act" id="openSettings">Settings</button>
 </header>
 
 <main>
-  <div class="cards" id="cards"></div>
-
-  <div class="grid2">
+  <!-- ============ overview ============ -->
+  <div class="page" id="p-overview">
+    <div class="cards" id="cards"></div>
+    <div class="grid2">
+      <section>
+        <h2>Upstream SMTP servers <small>tried in this order · last 24 h</small>
+          <span class="spacer"></span><a class="link" href="#/upstreams" style="font-weight:400">manage</a></h2>
+        <table>
+          <thead><tr><th>#</th><th>Name</th><th>Server</th><th>Last IP / banner</th><th>Login</th>
+            <th class="num">Sent</th><th class="num">Failed</th><th class="num">Avg ms</th><th>Last success</th><th>Last error</th></tr></thead>
+          <tbody id="ups"></tbody>
+        </table>
+      </section>
+      <section>
+        <h2>Top clients <small>last 24 h</small></h2>
+        <table>
+          <thead><tr><th>Client IP</th><th>User</th><th class="num">Msgs</th><th class="num">Sent</th><th>Last seen</th></tr></thead>
+          <tbody id="clients"></tbody>
+        </table>
+      </section>
+    </div>
     <section>
-      <h2>Upstream SMTP servers <small>tried in this order · last 24 h</small></h2>
-      <table>
-        <thead><tr><th>#</th><th>Name</th><th>Server</th><th>Last IP / banner</th><th>Login</th>
-          <th class="num">Sent</th><th class="num">Failed</th><th class="num">Avg ms</th><th>Last success</th><th>Last error</th></tr></thead>
-        <tbody id="ups"></tbody>
-      </table>
-    </section>
-    <section>
-      <h2>Top clients <small>last 24 h</small></h2>
-      <table>
-        <thead><tr><th>Client IP</th><th>User</th><th class="num">Msgs</th><th class="num">Sent</th><th>Last seen</th></tr></thead>
-        <tbody id="clients"></tbody>
+      <h2>Messages <small id="msgcount"></small></h2>
+      <div class="toolbar">
+        <div id="chips"></div>
+        <input type="search" id="q" placeholder="Search relay ID, sender, recipient, subject, client IP, user…">
+        <button class="act" id="retry" title="Try every queued message again now">Retry queue now</button>
+      </div>
+      <table id="msgs">
+        <thead><tr><th>Received</th><th>Relay ID</th><th>Client</th><th>From</th><th>To</th><th>Subject</th>
+          <th>Status</th><th>Relayed via</th><th class="num">Tries</th></tr></thead>
+        <tbody></tbody>
       </table>
     </section>
   </div>
 
-  <section>
-    <h2>Messages <small id="msgcount"></small></h2>
-    <div class="toolbar">
-      <div id="chips"></div>
-      <input type="search" id="q" placeholder="Search relay ID, sender, recipient, subject, client IP, user…">
-      <button class="act" id="retry" title="Try every queued message again now">Retry queue now</button>
-    </div>
-    <table id="msgs">
-      <thead><tr><th>Received</th><th>Relay ID</th><th>Client</th><th>From</th><th>To</th><th>Subject</th>
-        <th>Status</th><th>Relayed via</th><th class="num">Tries</th></tr></thead>
-      <tbody></tbody>
-    </table>
-  </section>
+  <!-- ============ upstreams ============ -->
+  <div class="page" id="p-upstreams">
+    <div class="pagehead"><h2>Upstream SMTP servers</h2><p>Mail is delivered through these, in order; if one fails the next is tried.</p>
+      <span class="spacer"></span><a class="act" href="#/upstreams/new" style="text-decoration:none"><button class="primary">Add upstream</button></a></div>
+    <section>
+      <table>
+        <thead><tr><th>Order</th><th>Name</th><th>Server</th><th>Security</th><th>Login</th><th>Status</th><th>Source</th><th></th></tr></thead>
+        <tbody id="upList"></tbody>
+      </table>
+    </section>
+    <div class="msgline" id="upMsg"></div>
+    <div id="upListResult"></div>
+  </div>
+
+  <div class="page" id="p-upstream-form">
+    <div class="pagehead"><a class="link" href="#/upstreams">← Upstreams</a><h2 id="ufTitle"></h2></div>
+    <form class="panel" id="upForm" autocomplete="off">
+      <div class="form">
+        <label for="uf_name">Name</label>
+        <div><input type="text" id="uf_name" required pattern="[A-Za-z0-9._\-]{1,40}"><div class="hint">Letters, digits, . _ - · cannot be changed later</div></div>
+        <label for="uf_host">Host</label>
+        <div><input type="text" id="uf_host" required placeholder="smtp.example.com"></div>
+        <label for="uf_security">Security</label>
+        <div><select id="uf_security"><option value="starttls">STARTTLS (usually port 587)</option><option value="ssl">SSL/TLS (usually port 465)</option><option value="none">None (plain text)</option></select></div>
+        <label for="uf_port">Port</label>
+        <div><input type="number" id="uf_port" min="1" max="65535"><div class="hint">Leave empty for the default of the chosen security</div></div>
+        <label for="uf_username">Username</label>
+        <div><input type="text" id="uf_username" autocomplete="off"><div class="hint">Empty = no login</div></div>
+        <label for="uf_password">Password</label>
+        <div><input type="password" id="uf_password" autocomplete="new-password"><div class="hint" id="uf_pwhint"></div></div>
+        <label for="uf_timeout">Timeout (seconds)</label>
+        <div><input type="number" id="uf_timeout" min="1" max="300" value="30"></div>
+        <label for="uf_position">Order</label>
+        <div><input type="number" id="uf_position" min="1" value="100"><div class="hint">Lower numbers are tried first. Upstreams from the environment / config file always come first.</div></div>
+        <label>Options</label>
+        <div class="checks">
+          <label><input type="checkbox" id="uf_verify" checked> verify the server's TLS certificate</label>
+          <label><input type="checkbox" id="uf_enabled" checked> enabled</label>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="submit" class="primary">Save</button>
+        <button type="button" class="act" id="ufTest">Test connection</button>
+        <a class="link" href="#/upstreams">Cancel</a>
+        <span class="msgline" id="ufMsg"></span>
+      </div>
+      <div id="ufResult"></div>
+      <p class="hint">The test connects, negotiates TLS and logs in with the values above, then disconnects. No mail is sent.</p>
+    </form>
+  </div>
+
+  <!-- ============ users ============ -->
+  <div class="page" id="p-users">
+    <div class="pagehead"><h2>Relay users</h2><p>SMTP AUTH accounts. Clients that log in may relay from any IP.</p>
+      <span class="spacer"></span><a href="#/users/new" style="text-decoration:none"><button class="primary">Add user</button></a></div>
+    <section>
+      <table>
+        <thead><tr><th>User</th><th>Status</th><th>Delivers via</th><th>Sends as</th><th>Note</th><th>Last login</th><th>Source</th><th></th></tr></thead>
+        <tbody id="userList"></tbody>
+      </table>
+    </section>
+    <div class="msgline" id="usMsg"></div>
+  </div>
+
+  <div class="page" id="p-user-form">
+    <div class="pagehead"><a class="link" href="#/users">← Users</a><h2 id="usTitle"></h2></div>
+    <form class="panel" id="usForm" autocomplete="off">
+      <div class="form">
+        <label for="us_username">Username</label>
+        <div><input type="text" id="us_username" required pattern="[A-Za-z0-9._@+\-]{1,64}"></div>
+        <label for="us_password">Password</label>
+        <div><input type="password" id="us_password" autocomplete="new-password"><div class="hint" id="us_pwhint">At least 8 characters</div></div>
+        <label for="us_note">Note</label>
+        <div><input type="text" id="us_note" placeholder="e.g. printer 3F"></div>
+        <label>Status</label>
+        <div class="checks"><label><input type="checkbox" id="us_enabled" checked> enabled</label></div>
+        <label>Deliver via</label>
+        <div><div class="checks" id="us_upstreams"></div>
+          <div class="hint">Tick the upstreams this user may use, in the order they are tried. Nothing ticked = all upstreams, in the default order.</div></div>
+        <label for="us_from">Send as (From address)</label>
+        <div><input type="email" id="us_from" placeholder="leave empty to keep the client's From"><div class="hint">If set, mail from this user is rewritten: envelope sender and From: become this address (the original From moves to Reply-To). Overrides the global rewrite setting.</div></div>
+        <label for="us_fromname">Send as (name)</label>
+        <div><input type="text" id="us_fromname" placeholder="e.g. Accounting"></div>
+      </div>
+      <div class="actions">
+        <button type="submit" class="primary">Save</button>
+        <a class="link" href="#/users">Cancel</a>
+        <span class="msgline" id="usfMsg"></span>
+      </div>
+    </form>
+  </div>
+
+  <!-- ============ settings ============ -->
+  <div class="page" id="p-settings">
+    <div class="pagehead"><h2>Settings</h2><p>Applied immediately, no restart needed. A value saved here overrides the environment default until you reset it.</p></div>
+    <div class="panel"><h3>Access</h3><div class="form" id="setAccess"></div></div>
+    <div class="panel"><h3>Sender</h3><div class="form" id="setSender"></div></div>
+    <div class="panel"><h3>Queue</h3><div class="form" id="setQueue"></div></div>
+    <div class="actions"><button class="primary" id="saveSettings">Save changes</button><span class="msgline" id="setMsg"></span></div>
+    <p class="hint">Ports, hostname, TLS certificates, data paths and the admin login are read at startup and still need a restart.
+      Upstream servers and users have their own pages.</p>
+  </div>
 </main>
 
 <dialog id="detail">
@@ -148,35 +290,6 @@
     <button class="act" onclick="detail.close()">Close</button></div>
   <div class="dbody" id="dbody"></div>
 </dialog>
-
-<dialog id="settingsDlg">
-  <div class="dhead"><h3>Relay settings</h3><span class="muted">applied immediately · no restart needed</span>
-    <div class="spacer"></div><button class="act" onclick="settingsDlg.close()">Close</button></div>
-  <div class="dbody">
-    <h4 class="sec">Access</h4>
-    <div class="set" id="setAccess"></div>
-    <h4 class="sec">Relay users <small class="muted" style="text-transform:none;letter-spacing:0">SMTP AUTH accounts · clients that log in may relay from any IP</small></h4>
-    <table>
-      <thead><tr><th>User</th><th>Status</th><th>Note</th><th>Last login</th><th>Source</th><th></th></tr></thead>
-      <tbody id="users"></tbody>
-    </table>
-    <form class="uform" id="uform" autocomplete="off">
-      <input name="username" placeholder="username" required>
-      <input name="password" type="password" placeholder="password (min 8) — blank keeps current" autocomplete="new-password">
-      <input name="note" placeholder="note, e.g. printer 3F">
-      <button class="act" type="submit">Add / update user</button>
-    </form>
-    <h4 class="sec">Sender</h4>
-    <div class="set" id="setSender"></div>
-    <h4 class="sec">Queue</h4>
-    <div class="set" id="setQueue"></div>
-    <div class="msgline" id="setMsg"></div>
-    <button class="act" id="saveSettings">Save changes</button>
-    <p class="muted" style="font-size:12px">Defaults come from environment variables / config.toml. A value saved here overrides
-      the default until you reset it. Ports, TLS certificates, upstream servers and admin login still require a restart.</p>
-  </div>
-</dialog>
-
 <script>
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -204,6 +317,169 @@ async function api(path, opts = {}) {
   }
   return r.json();
 }
+const send = (path, method, body) => api(path, {method, body: body === undefined ? undefined : JSON.stringify(body)});
+function msg(el, text, ok) { $(el).innerHTML = text ? `<span class="${ok ? "ok-text" : "err"}">${esc(text)}</span>` : ""; }
+
+// ---------------------------------------------------------------- router (one page per hash route)
+const PAGES = {
+  overview: () => { refresh(); },
+  upstreams: () => loadUpstreams(),
+  "upstream-form": a => openUpstreamForm(a[0]),
+  users: () => loadUsers(),
+  "user-form": a => openUserForm(a[0]),
+  settings: () => loadSettings(),
+};
+let current = "overview";
+function route() {
+  const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  let page = "overview", args = [];
+  if (parts[0] === "upstreams") { page = parts.length > 1 ? "upstream-form" : "upstreams"; args = [parts[1] === "edit" ? parts[2] : null]; }
+  else if (parts[0] === "users") { page = parts.length > 1 ? "user-form" : "users"; args = [parts[1] === "edit" ? parts[2] : null]; }
+  else if (parts[0] === "settings") page = "settings";
+  current = page;
+  document.querySelectorAll(".page").forEach(p => p.classList.toggle("on", p.id === "p-" + page));
+  const tab = page.split("-")[0];
+  document.querySelectorAll("#nav a").forEach(a => a.classList.toggle("on", a.dataset.p === tab));
+  window.scrollTo(0, 0);
+  PAGES[page](args);
+}
+window.addEventListener("hashchange", route);
+
+// ---------------------------------------------------------------- upstreams
+let UPS = [];
+async function loadUpstreams() {
+  msg("#upMsg", "");
+  $("#upListResult").innerHTML = "";
+  try { UPS = (await api("/api/upstreams")).upstreams; } catch (e) { return msg("#upMsg", e.message, false); }
+  $("#upList").innerHTML = UPS.length ? UPS.map((u, i) => `<tr>
+      <td class="num">${i + 1}</td><td><b>${esc(u.name)}</b></td>
+      <td class="mono">${esc(u.host)}:${u.port}</td><td class="mono">${esc(u.security)}${u.verify_tls || u.security === "none" ? "" : ' <span class="badge">no cert check</span>'}</td>
+      <td class="mono">${esc(u.username || "—")} ${u.username ? (u.has_password ? "" : '<span class="badge">no password</span>') : ""}</td>
+      <td>${u.enabled ? '<span class="pill sent">enabled</span>' : '<span class="pill failed">disabled</span>'}</td>
+      <td class="muted">${u.source === "env" ? "environment (read-only)" : "web"}</td>
+      <td class="actions-cell">
+        <button class="act" data-test="${esc(u.name)}">Test</button>
+        ${u.source === "db" ? `<a href="#/upstreams/edit/${encodeURIComponent(u.name)}"><button class="act">Edit</button></a>
+        <button class="act danger" data-del="${esc(u.name)}">Delete</button>` : ""}</td></tr>`).join("")
+    : `<tr><td colspan="8" class="empty">No upstream servers yet — add one, or mail cannot be delivered</td></tr>`;
+}
+
+function resultHtml(r) {
+  const rows = [["Server IP", r.ip], ["Banner", r.banner], ["TLS", r.tls_version], ["Login", r.auth],
+                ["Extensions", (r.extensions || []).join(" ")], ["Time", r.duration_ms + " ms"]].filter(x => x[1]);
+  return `<div class="result ${r.ok ? "ok" : "bad"}"><b class="${r.ok ? "ok-text" : "err"}">${r.ok ? "Connection OK" : "Failed at “" + esc(r.stage) + "”: " + esc(r.error)}</b>
+    <div class="kv">${rows.map(([k, v]) => `<div>${k}</div><div class="mono">${esc(v)}</div>`).join("")}</div></div>`;
+}
+
+$("#p-upstreams").addEventListener("click", async e => {
+  const t = e.target.closest("button"); if (!t) return;
+  if (t.dataset.test) {
+    t.disabled = true; const old = t.textContent; t.textContent = "Testing…";
+    try { $("#upListResult").innerHTML = `<h4 style="margin:12px 0 0">${esc(t.dataset.test)}</h4>` + resultHtml(await send("/api/upstreams/test", "POST", {name: t.dataset.test})); }
+    catch (err) { msg("#upMsg", err.message, false); }
+    t.disabled = false; t.textContent = old;
+  }
+  if (t.dataset.del && confirm(`Delete upstream '${t.dataset.del}'?`)) {
+    try { await send("/api/upstreams/" + encodeURIComponent(t.dataset.del), "DELETE"); msg("#upMsg", `Deleted ${t.dataset.del}`, true); loadUpstreams(); }
+    catch (err) { msg("#upMsg", err.message, false); }
+  }
+});
+
+let editingUp = null;
+async function openUpstreamForm(name) {
+  editingUp = name;
+  msg("#ufMsg", ""); $("#ufResult").innerHTML = "";
+  let u = {name: "", host: "", port: "", security: "starttls", username: "", has_password: false, timeout: 30, position: 100, verify_tls: true, enabled: true};
+  if (name) {
+    try { u = (await api("/api/upstreams")).upstreams.find(x => x.name === name && x.source === "db"); } catch (_) {}
+    if (!u) { location.hash = "#/upstreams"; return; }
+  }
+  $("#ufTitle").textContent = name ? `Edit upstream “${name}”` : "Add upstream";
+  $("#uf_name").value = u.name; $("#uf_name").readOnly = !!name;
+  $("#uf_host").value = u.host; $("#uf_security").value = u.security; $("#uf_port").value = name ? u.port : "";
+  $("#uf_username").value = u.username; $("#uf_password").value = "";
+  $("#uf_pwhint").textContent = name ? (u.has_password ? "A password is saved — leave empty to keep it" : "No password saved") : "";
+  $("#uf_timeout").value = u.timeout; $("#uf_position").value = u.position;
+  $("#uf_verify").checked = u.verify_tls; $("#uf_enabled").checked = u.enabled;
+}
+const upFormBody = () => {
+  const b = {name: $("#uf_name").value.trim(), host: $("#uf_host").value.trim(), security: $("#uf_security").value,
+    username: $("#uf_username").value.trim(), timeout: +$("#uf_timeout").value || 30, position: +$("#uf_position").value || 100,
+    verify_tls: $("#uf_verify").checked, enabled: $("#uf_enabled").checked};
+  if ($("#uf_port").value) b.port = +$("#uf_port").value;
+  if ($("#uf_password").value) b.password = $("#uf_password").value;
+  return b;
+};
+$("#upForm").onsubmit = async e => {
+  e.preventDefault();
+  try { await send("/api/upstreams", "POST", upFormBody()); location.hash = "#/upstreams"; }
+  catch (err) { msg("#ufMsg", err.message, false); }
+};
+$("#ufTest").onclick = async () => {
+  const b = $("#ufTest"); b.disabled = true; b.textContent = "Testing…"; msg("#ufMsg", "");
+  try { $("#ufResult").innerHTML = resultHtml(await send("/api/upstreams/test", "POST", upFormBody())); }
+  catch (err) { $("#ufResult").innerHTML = ""; msg("#ufMsg", err.message, false); }
+  b.disabled = false; b.textContent = "Test connection";
+};
+
+// ---------------------------------------------------------------- users
+async function loadUsers() {
+  msg("#usMsg", "");
+  let d; try { d = await api("/api/settings"); } catch (e) { return msg("#usMsg", e.message, false); }
+  $("#userList").innerHTML = d.users.length ? d.users.map(u => `<tr>
+      <td class="mono"><b>${esc(u.username)}</b></td>
+      <td>${u.enabled ? '<span class="pill sent">enabled</span>' : '<span class="pill failed">disabled</span>'}</td>
+      <td>${u.upstreams && u.upstreams.length ? u.upstreams.map(esc).join(" → ") : '<span class="muted">all (default order)</span>'}</td>
+      <td>${u.from_address ? `${esc(u.from_name ? u.from_name + " " : "")}&lt;${esc(u.from_address)}&gt;` : '<span class="muted">client’s own</span>'}</td>
+      <td>${esc(u.note || "")}</td><td>${u.source === "db" ? ago(u.last_login_utc) : '<span class="muted">—</span>'}</td>
+      <td class="muted">${u.source === "env" ? "environment (read-only)" : "web"}</td>
+      <td class="actions-cell">${u.source === "db" ? `
+        <a href="#/users/edit/${encodeURIComponent(u.username)}"><button class="act">Edit</button></a>
+        <button class="act" data-toggle="${esc(u.username)}" data-enabled="${u.enabled ? 1 : 0}">${u.enabled ? "Disable" : "Enable"}</button>
+        <button class="act danger" data-del="${esc(u.username)}">Delete</button>` : ""}</td></tr>`).join("")
+    : `<tr><td colspan="8" class="empty">No relay users — clients can only relay from the allowed networks</td></tr>`;
+}
+$("#p-users").addEventListener("click", async e => {
+  const t = e.target.closest("button"); if (!t) return;
+  try {
+    if (t.dataset.del && confirm(`Delete relay user '${t.dataset.del}'? Clients using it can no longer log in.`)) {
+      await send("/api/users/" + encodeURIComponent(t.dataset.del), "DELETE"); msg("#usMsg", `Deleted ${t.dataset.del}`, true); loadUsers();
+    }
+    if (t.dataset.toggle) {
+      await send("/api/users", "POST", {username: t.dataset.toggle, enabled: t.dataset.enabled !== "1"});
+      msg("#usMsg", `${t.dataset.toggle} ${t.dataset.enabled === "1" ? "disabled" : "enabled"}`, true); loadUsers();
+    }
+  } catch (err) { msg("#usMsg", err.message, false); }
+});
+
+async function openUserForm(name) {
+  msg("#usfMsg", "");
+  let users = [], ups = [];
+  try { [users, ups] = [(await api("/api/settings")).users, (await api("/api/upstreams")).upstreams]; } catch (e) { return msg("#usfMsg", e.message, false); }
+  let u = {username: "", enabled: true, note: "", upstreams: [], from_address: "", from_name: ""};
+  if (name) { u = users.find(x => x.username === name && x.source === "db"); if (!u) { location.hash = "#/users"; return; } }
+  $("#usTitle").textContent = name ? `Edit user “${name}”` : "Add user";
+  $("#us_username").value = u.username; $("#us_username").readOnly = !!name;
+  $("#us_password").value = ""; $("#us_password").required = !name;
+  $("#us_pwhint").textContent = name ? "Leave empty to keep the current password" : "At least 8 characters";
+  $("#us_note").value = u.note || ""; $("#us_enabled").checked = u.enabled;
+  $("#us_from").value = u.from_address || ""; $("#us_fromname").value = u.from_name || "";
+  const chosen = u.upstreams || [];
+  // chosen ones first, in their saved order, then the rest
+  const ordered = [...chosen.map(n => ups.find(x => x.name === n) || {name: n, host: "(missing)", port: ""}), ...ups.filter(x => !chosen.includes(x.name))];
+  $("#us_upstreams").innerHTML = ordered.length ? ordered.map(x => `<label><input type="checkbox" value="${esc(x.name)}" ${chosen.includes(x.name) ? "checked" : ""}>
+      <b>${esc(x.name)}</b> <span class="muted mono">${esc(x.host)}${x.port ? ":" + x.port : ""}</span>${x.enabled === false ? ' <span class="badge">disabled</span>' : ""}</label>`).join("")
+    : '<span class="muted">No upstreams defined yet</span>';
+}
+$("#usForm").onsubmit = async e => {
+  e.preventDefault();
+  const body = {username: $("#us_username").value.trim(), note: $("#us_note").value, enabled: $("#us_enabled").checked,
+    upstreams: [...document.querySelectorAll("#us_upstreams input:checked")].map(i => i.value),
+    from_address: $("#us_from").value.trim(), from_name: $("#us_fromname").value.trim()};
+  if ($("#us_password").value) body.password = $("#us_password").value;
+  try { await send("/api/users", "POST", body); location.hash = "#/users"; }
+  catch (err) { msg("#usfMsg", err.message, false); }
+};
 
 // ---------------------------------------------------------------- settings
 const GROUPS = {
@@ -224,37 +500,15 @@ function field(k, s) {
     <div>${input}<div class="hint">default: <span class="mono">${esc(showDefault(s.type, s.default))}</span>
       ${s.overridden ? ` · <a data-reset="${k}">reset to default</a> · changed ${ago(s.updated_utc)} by ${esc(s.updated_by)}` : ""}</div></div>`;
 }
-
 function renderSettings(d) {
   SET = d.settings;
   for (const [box, keys] of Object.entries(GROUPS)) $("#" + box).innerHTML = keys.map(k => field(k, SET[k])).join("");
-  $("#users").innerHTML = d.users.length ? d.users.map(u => `<tr>
-      <td class="mono"><b>${esc(u.username)}</b></td>
-      <td>${u.enabled ? '<span class="pill sent">enabled</span>' : '<span class="pill failed">disabled</span>'}</td>
-      <td>${esc(u.note || "")}</td><td>${u.source === "db" ? ago(u.last_login_utc) : '<span class="muted">—</span>'}</td>
-      <td class="muted">${u.source === "env" ? "environment (read-only)" : "web"}</td>
-      <td style="white-space:nowrap">${u.source === "db" ? `
-        <button class="act" data-edit="${esc(u.username)}" data-note="${esc(u.note || "")}">Edit</button>
-        <button class="act" data-toggle="${esc(u.username)}" data-enabled="${u.enabled ? 1 : 0}" data-note="${esc(u.note || "")}">${u.enabled ? "Disable" : "Enable"}</button>
-        <button class="act" data-del="${esc(u.username)}">Delete</button>` : ""}</td></tr>`).join("")
-    : `<tr><td colspan="6" class="empty">No relay users — clients can only relay from the allowed networks</td></tr>`;
 }
-
-function setMsg(text, ok) { $("#setMsg").innerHTML = `<span class="${ok ? "ok-text" : "err"}">${esc(text)}</span>`; }
-
+async function loadSettings() { msg("#setMsg", ""); try { renderSettings(await api("/api/settings")); } catch (e) { msg("#setMsg", e.message, false); } }
 async function settingsCall(path, method, body, okText) {
-  try {
-    renderSettings(await api(path, {method, body: body ? JSON.stringify(body) : undefined}));
-    setMsg(okText, true); refresh(); return true;
-  } catch (e) { setMsg(e.message, false); return false; }
+  try { renderSettings(await send(path, method, body)); msg("#setMsg", okText, true); return true; }
+  catch (e) { msg("#setMsg", e.message, false); return false; }
 }
-
-$("#openSettings").onclick = async () => {
-  $("#setMsg").innerHTML = "";
-  try { renderSettings(await api("/api/settings")); settingsDlg.showModal(); }
-  catch (e) { alert("Could not load settings: " + e.message); }
-};
-
 $("#saveSettings").onclick = () => {
   const changes = {};
   for (const [k, s] of Object.entries(SET)) {
@@ -262,32 +516,15 @@ $("#saveSettings").onclick = () => {
     if (s.type === "bool") { if (el.checked !== s.value) changes[k] = el.checked; }
     else if (el.value.trim() !== String(asText(s.type, s.value))) changes[k] = el.value;
   }
-  if (!Object.keys(changes).length) return setMsg("Nothing changed", true);
+  if (!Object.keys(changes).length) return msg("#setMsg", "Nothing changed", true);
   settingsCall("/api/settings", "PUT", changes, "Saved: " + Object.keys(changes).join(", "));
 };
-
-settingsDlg.addEventListener("click", e => {
-  const t = e.target;
-  if (t.dataset.reset) settingsCall("/api/settings/reset", "POST", {keys: [t.dataset.reset]}, `${t.dataset.reset} reset to default`);
-  if (t.dataset.del && confirm(`Delete relay user '${t.dataset.del}'? Clients using it can no longer log in.`))
-    settingsCall("/api/users/" + encodeURIComponent(t.dataset.del), "DELETE", null, `Deleted ${t.dataset.del}`);
-  if (t.dataset.toggle) settingsCall("/api/users", "POST",
-    {username: t.dataset.toggle, enabled: t.dataset.enabled !== "1", note: t.dataset.note},
-    `${t.dataset.toggle} ${t.dataset.enabled === "1" ? "disabled" : "enabled"}`);
-  if (t.dataset.edit) {
-    const f = $("#uform"); f.username.value = t.dataset.edit; f.note.value = t.dataset.note; f.password.value = ""; f.password.focus();
-  }
+$("#p-settings").addEventListener("click", e => {
+  const k = e.target.dataset.reset;
+  if (k) settingsCall("/api/settings/reset", "POST", {keys: [k]}, `${k} reset to default`);
 });
 
-$("#uform").onsubmit = async e => {
-  e.preventDefault();
-  const f = e.target, body = {username: f.username.value.trim(), note: f.note.value};
-  if (f.password.value) body.password = f.password.value;
-  const existing = [...document.querySelectorAll("[data-toggle]")].find(b => b.dataset.toggle === body.username);
-  body.enabled = existing ? existing.dataset.enabled === "1" : true;
-  if (await settingsCall("/api/users", "POST", body, `Saved user ${body.username}`)) f.reset();
-};
-
+// ---------------------------------------------------------------- overview
 let status = "", query = "";
 const STATUSES = [["", "All"], ["sent", "Relayed"], ["queued", "Queued"], ["failed", "Failed"]];
 $("#chips").innerHTML = STATUSES.map(([v, l]) => `<button class="chip${v === status ? " on" : ""}" data-s="${v}">${l}</button>`).join(" ");
@@ -407,7 +644,7 @@ async function openDetail(id) {
 
 async function refresh() {
   try {
-    const [o] = await Promise.all([api("/api/overview"), loadMessages()]);
+    const [o] = await Promise.all([api("/api/overview"), current === "overview" ? loadMessages() : null]);
     renderOverview(o);
     $("#dot").classList.remove("off");
     $("#updated").textContent = "updated " + new Date().toLocaleTimeString();
@@ -416,7 +653,8 @@ async function refresh() {
     $("#updated").textContent = "connection problem: " + e.message;
   }
 }
-refresh();
+route();
+if (current !== "overview") refresh();   // header info (host, listeners) on every page
 setInterval(() => { if (!document.hidden && !detail.open) refresh(); }, 10000);
 </script>
 </body>

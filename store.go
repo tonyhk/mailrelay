@@ -80,6 +80,14 @@ var settingsCols = []col{{"key", "TEXT PRIMARY KEY"}, {"value", "TEXT NOT NULL"}
 var userCols = []col{
 	{"username", "TEXT PRIMARY KEY"}, {"password_hash", "TEXT NOT NULL"}, {"enabled", "INTEGER DEFAULT 1"},
 	{"note", "TEXT"}, {"created_utc", "TEXT"}, {"updated_utc", "TEXT"}, {"last_login_utc", "TEXT"},
+	{"upstreams", "TEXT"}, {"from_address", "TEXT"}, {"from_name", "TEXT"}, // per-user routing / From rewrite
+}
+
+var upstreamCols = []col{
+	{"name", "TEXT PRIMARY KEY"}, {"position", "INTEGER DEFAULT 100"}, {"host", "TEXT NOT NULL"},
+	{"port", "INTEGER DEFAULT 587"}, {"security", "TEXT DEFAULT 'starttls'"}, {"username", "TEXT"},
+	{"password", "TEXT"}, {"timeout", "INTEGER DEFAULT 30"}, {"verify_tls", "INTEGER DEFAULT 1"},
+	{"enabled", "INTEGER DEFAULT 1"}, {"created_utc", "TEXT"}, {"updated_utc", "TEXT"},
 }
 
 type Store struct {
@@ -106,7 +114,7 @@ func openStore(dbPath, jsonlPath string, stdout bool) (*Store, error) {
 	for _, t := range []struct {
 		n string
 		c []col
-	}{{"messages", messageCols}, {"settings", settingsCols}, {"relay_users", userCols}} {
+	}{{"messages", messageCols}, {"settings", settingsCols}, {"relay_users", userCols}, {"upstreams", upstreamCols}} {
 		if err := s.ensure(t.n, t.c); err != nil {
 			return nil, err
 		}
@@ -464,7 +472,7 @@ func (s *Store) listRelayUsers() ([]Row, error) {
 	return rows, err
 }
 
-func (s *Store) upsertRelayUser(username, passwordHash string, enabled bool, note string) error {
+func (s *Store) upsertRelayUser(username, passwordHash string, enabled bool, note, upstreams, fromAddr, fromName string) error {
 	ts := nowISO()
 	en := 0
 	if enabled {
@@ -477,7 +485,8 @@ func (s *Store) upsertRelayUser(username, passwordHash string, enabled bool, not
 		return err
 	}
 	if ex != nil {
-		q, args := "UPDATE relay_users SET enabled = ?, note = ?, updated_utc = ?", []any{en, note, ts}
+		q, args := "UPDATE relay_users SET enabled = ?, note = ?, updated_utc = ?, upstreams = ?, from_address = ?, from_name = ?",
+			[]any{en, note, ts, upstreams, fromAddr, fromName}
 		if passwordHash != "" {
 			q += ", password_hash = ?"
 			args = append(args, passwordHash)
@@ -485,8 +494,8 @@ func (s *Store) upsertRelayUser(username, passwordHash string, enabled bool, not
 		_, err = s.db.Exec(q+" WHERE username = ?", append(args, username)...)
 		return err
 	}
-	_, err = s.db.Exec("INSERT INTO relay_users (username, password_hash, enabled, note, created_utc, updated_utc) VALUES (?, ?, ?, ?, ?, ?)",
-		username, passwordHash, en, note, ts, ts)
+	_, err = s.db.Exec("INSERT INTO relay_users (username, password_hash, enabled, note, created_utc, updated_utc, upstreams, from_address, from_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		username, passwordHash, en, note, ts, ts, upstreams, fromAddr, fromName)
 	return err
 }
 
@@ -503,4 +512,71 @@ func (s *Store) touchRelayUser(username string) string {
 	defer s.mu.Unlock()
 	s.db.Exec("UPDATE relay_users SET last_login_utc = ? WHERE username = ?", ts, username)
 	return ts
+}
+
+// ---- upstream SMTP servers managed in the web UI ----
+func (s *Store) listUpstreams() ([]Upstream, error) {
+	s.mu.Lock()
+	rows, err := s.query("SELECT * FROM upstreams ORDER BY position, name")
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	str := func(v any) string { x, _ := v.(string); return x }
+	num := func(v any, d int) int {
+		if x, ok := v.(int64); ok {
+			return int(x)
+		}
+		return d
+	}
+	var out []Upstream
+	for _, r := range rows {
+		out = append(out, Upstream{Name: str(r["name"]), Host: str(r["host"]), Port: num(r["port"], 587),
+			Security: str(r["security"]), Username: str(r["username"]), PasswordValue: str(r["password"]),
+			Timeout: num(r["timeout"], 30), VerifyTLS: num(r["verify_tls"], 1) != 0, Enabled: num(r["enabled"], 1) != 0,
+			Position: num(r["position"], 100), Source: "db"})
+	}
+	return out, nil
+}
+
+// upsertUpstream saves u; a nil password keeps the stored one.
+func (s *Store) upsertUpstream(u Upstream, password *string) error {
+	ts := nowISO()
+	b2i := func(b bool) int {
+		if b {
+			return 1
+		}
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ex, err := s.one("SELECT 1 x FROM upstreams WHERE name = ?", u.Name)
+	if err != nil {
+		return err
+	}
+	if ex != nil {
+		q := "UPDATE upstreams SET position=?, host=?, port=?, security=?, username=?, timeout=?, verify_tls=?, enabled=?, updated_utc=?"
+		args := []any{u.Position, u.Host, u.Port, u.Security, u.Username, u.Timeout, b2i(u.VerifyTLS), b2i(u.Enabled), ts}
+		if password != nil {
+			q += ", password=?"
+			args = append(args, *password)
+		}
+		_, err = s.db.Exec(q+" WHERE name=?", append(args, u.Name)...)
+		return err
+	}
+	pw := ""
+	if password != nil {
+		pw = *password
+	}
+	_, err = s.db.Exec(`INSERT INTO upstreams (name, position, host, port, security, username, password, timeout, verify_tls, enabled, created_utc, updated_utc)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, u.Name, u.Position, u.Host, u.Port, u.Security, u.Username, pw,
+		u.Timeout, b2i(u.VerifyTLS), b2i(u.Enabled), ts, ts)
+	return err
+}
+
+func (s *Store) deleteUpstream(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec("DELETE FROM upstreams WHERE name = ?", name)
+	return err
 }

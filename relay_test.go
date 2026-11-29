@@ -109,7 +109,7 @@ func newEnv(t *testing.T, dir string, mutate func(*Config)) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine, err := newEngine(cfg, store, newSender(cfg, store), settings)
+	engine, err := newEngine(cfg, store, newSender(cfg, store, settings), settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestQueueRetryBounceAndPersistence(t *testing.T) {
 	// "restart": new engine on the same dirs sees the queue and the DB
 	e.fake.setMode("ok")
 	e2cfg := *e.cfg
-	e2, err := newEngine(&e2cfg, e.store, newSender(&e2cfg, e.store), e.settings)
+	e2, err := newEngine(&e2cfg, e.store, newSender(&e2cfg, e.store, e.settings), e.settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestPythonDatabaseCompat(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if err := s.upsertRelayUser("x", "h", true, "n"); err != nil {
+	if err := s.upsertRelayUser("x", "h", true, "n", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	// a hash produced by the Python version verifies
@@ -447,5 +447,83 @@ func TestPythonDatabaseCompat(t *testing.T) {
 	h, _ := hashPassword("pässword")
 	if !checkPassword("pässword", h) || checkPassword("nope", h) {
 		t.Fatal("password hash roundtrip")
+	}
+}
+
+func TestUpstreamsUIAndPerUserRouting(t *testing.T) {
+	e := newEnv(t, t.TempDir(), nil)
+	second := startFake(t)
+	host, port, _ := net.SplitHostPort(second.addr)
+	var p int
+	fmt.Sscan(port, &p)
+	def := map[string]any{"name": "backup", "host": host, "port": p, "security": "none", "timeout": 5}
+
+	// test connection (unsaved definition), bad host, and the saved env upstream by name
+	code, out := e.api(t, "POST", "/api/upstreams/test", def)
+	if code != 200 || out["ok"] != true || !strings.Contains(out["banner"].(string), "fake.upstream") {
+		t.Fatal(code, out)
+	}
+	bad := map[string]any{"name": "x", "host": "127.0.0.1", "port": 1, "security": "none", "timeout": 2}
+	if _, out = e.api(t, "POST", "/api/upstreams/test", bad); out["ok"] != false || out["stage"] != "connect" {
+		t.Fatal(out)
+	}
+	if _, out = e.api(t, "POST", "/api/upstreams/test", map[string]any{"name": "fake"}); out["ok"] != true {
+		t.Fatal(out)
+	}
+
+	// save, list (no password leaked), env upstream protected
+	def["username"], def["password"] = "", "REMOVED"
+	if code, out = e.api(t, "POST", "/api/upstreams", def); code != 200 {
+		t.Fatal(code, out)
+	}
+	if code, out = e.api(t, "GET", "/api/upstreams", nil); code != 200 || len(out["upstreams"].([]any)) != 2 {
+		t.Fatal(code, out)
+	}
+	if b, _ := json.Marshal(out); strings.Contains(string(b), "REMOVED") {
+		t.Fatal("password leaked")
+	}
+	if code, _ = e.api(t, "POST", "/api/upstreams", map[string]any{"name": "fake", "host": "h"}); code != 400 {
+		t.Fatal("env upstream was overwritten")
+	}
+	if code, _ = e.api(t, "DELETE", "/api/upstreams/fake", nil); code != 400 {
+		t.Fatal("env upstream was deleted")
+	}
+
+	// a user pinned to "backup" that always sends as its own address
+	if code, out = e.api(t, "POST", "/api/users", map[string]any{"username": "carol", "password": "REMOVED",
+		"upstreams": []string{"backup"}, "from_address": "carol@example.com", "from_name": "Carol"}); code != 200 {
+		t.Fatal(code, out)
+	}
+	if code, _ = e.api(t, "POST", "/api/users", map[string]any{"username": "dave", "password": "REMOVED",
+		"upstreams": []string{"nope"}}); code != 400 {
+		t.Fatal("unknown upstream accepted")
+	}
+	if code, _ = e.api(t, "DELETE", "/api/upstreams/backup", nil); code != 400 {
+		t.Fatal("in-use upstream deleted")
+	}
+	if err := e.send(t, smtp.PlainAuth("", "carol", "REMOVED", "127.0.0.1"), "orig@example.net", "b@example.org"); err != nil {
+		t.Fatal(err)
+	}
+	if e.fake.count() != 0 || second.count() != 1 {
+		t.Fatalf("routing: env upstream %d, backup %d", e.fake.count(), second.count())
+	}
+	if raw := string(second.got[0]); !strings.Contains(raw, "From: Carol <carol@example.com>") || !strings.Contains(raw, "Reply-To: orig@example.net") {
+		t.Fatal(raw)
+	}
+	if m, _ := e.store.getMessage(lastID(t, e)); m["mail_from"] != "carol@example.com" || m["upstream_name"] != "backup" {
+		t.Fatalf("%v", m)
+	}
+	// unauthenticated client (allowed network) still uses the default order
+	if err := e.send(t, nil, "a@example.com", "b@example.org"); err != nil || e.fake.count() != 1 {
+		t.Fatal(err, e.fake.count())
+	}
+	// disabling an upstream skips it
+	def["enabled"] = false
+	delete(def, "password")
+	if code, _ = e.api(t, "POST", "/api/upstreams", def); code != 200 {
+		t.Fatal(code)
+	}
+	if up, _ := e.settings.FindUpstream("backup"); up.PasswordValue != "REMOVED" || up.Enabled {
+		t.Fatalf("password must be kept, upstream disabled: %+v", up)
 	}
 }
