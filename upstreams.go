@@ -146,6 +146,11 @@ func (s *RuntimeSettings) DeleteUpstream(name, by string) error {
 			users = append(users, n)
 		}
 	}
+	for n, pr := range s.profiles {
+		if contains(splitNames(pr["upstreams"]), name) {
+			users = append(users, n)
+		}
+	}
 	s.umu.RUnlock()
 	if len(users) > 0 {
 		sort.Strings(users)

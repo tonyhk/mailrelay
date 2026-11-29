@@ -527,3 +527,53 @@ func TestUpstreamsUIAndPerUserRouting(t *testing.T) {
 		t.Fatalf("password must be kept, upstream disabled: %+v", up)
 	}
 }
+
+func TestEnvUserRoutingAndSendAs(t *testing.T) {
+	e := newEnv(t, t.TempDir(), func(c *Config) { c.RelayUsers = map[string]string{"printer": "REMOVED"} })
+	second := startFake(t)
+	host, port, _ := net.SplitHostPort(second.addr)
+	var p int
+	fmt.Sscan(port, &p)
+	if code, out := e.api(t, "POST", "/api/upstreams", map[string]any{"name": "backup", "host": host, "port": p, "security": "none"}); code != 200 {
+		t.Fatal(code, out)
+	}
+	// password / disabling stay in the environment
+	if code, _ := e.api(t, "POST", "/api/users", map[string]any{"username": "printer", "password": "REMOVED"}); code != 400 {
+		t.Fatal("env password changed via API")
+	}
+	if code, _ := e.api(t, "POST", "/api/users", map[string]any{"username": "printer", "enabled": false}); code != 400 {
+		t.Fatal("env user disabled via API")
+	}
+	if code, _ := e.api(t, "DELETE", "/api/users/printer", nil); code != 400 {
+		t.Fatal("env user deleted via API")
+	}
+	if code, out := e.api(t, "POST", "/api/users", map[string]any{"username": "printer", "enabled": true, "note": "3F printer",
+		"upstreams": []string{"backup"}, "from_address": "print@example.com", "from_name": "Printer"}); code != 200 {
+		t.Fatal(code, out)
+	}
+	if code, _ := e.api(t, "DELETE", "/api/upstreams/backup", nil); code != 400 {
+		t.Fatal("upstream used by an env user was deleted")
+	}
+	if err := e.send(t, smtp.PlainAuth("", "printer", "REMOVED", "127.0.0.1"), "x@example.net", "b@example.org"); err != nil {
+		t.Fatal(err)
+	}
+	if e.fake.count() != 0 || second.count() != 1 {
+		t.Fatalf("routing: default %d, backup %d", e.fake.count(), second.count())
+	}
+	if raw := string(second.got[0]); !strings.Contains(raw, "From: Printer <print@example.com>") {
+		t.Fatal(raw)
+	}
+	// survives a restart: the profile is read back from the database
+	s2, err := newRuntimeSettings(e.cfg, e.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, ok := s2.Verify("printer", "REMOVED"); !ok || info.FromAddress != "print@example.com" || len(info.Upstreams) != 1 {
+		t.Fatalf("%+v %v", info, ok)
+	}
+	_, out := e.api(t, "GET", "/api/settings", nil)
+	us := out["users"].([]any)[0].(map[string]any)
+	if us["source"] != "env" || us["from_address"] != "print@example.com" || us["note"] != "3F printer" {
+		t.Fatal(us)
+	}
+}

@@ -433,8 +433,7 @@ async function loadUsers() {
       <td>${u.from_address ? `${esc(u.from_name ? u.from_name + " " : "")}&lt;${esc(u.from_address)}&gt;` : '<span class="muted">client’s own</span>'}</td>
       <td>${esc(u.note || "")}</td><td>${u.source === "db" ? ago(u.last_login_utc) : '<span class="muted">—</span>'}</td>
       <td class="muted">${u.source === "env" ? "environment (read-only)" : "web"}</td>
-      <td class="actions-cell">${u.source === "db" ? `
-        <a href="#/users/edit/${encodeURIComponent(u.username)}"><button class="act">Edit</button></a>
+      <td class="actions-cell"><a href="#/users/edit/${encodeURIComponent(u.username)}"><button class="act">Edit</button></a>${u.source === "db" ? `
         <button class="act" data-toggle="${esc(u.username)}" data-enabled="${u.enabled ? 1 : 0}">${u.enabled ? "Disable" : "Enable"}</button>
         <button class="act danger" data-del="${esc(u.username)}">Delete</button>` : ""}</td></tr>`).join("")
     : `<tr><td colspan="8" class="empty">No relay users — clients can only relay from the allowed networks</td></tr>`;
@@ -457,12 +456,14 @@ async function openUserForm(name) {
   let users = [], ups = [];
   try { [users, ups] = [(await api("/api/settings")).users, (await api("/api/upstreams")).upstreams]; } catch (e) { return msg("#usfMsg", e.message, false); }
   let u = {username: "", enabled: true, note: "", upstreams: [], from_address: "", from_name: ""};
-  if (name) { u = users.find(x => x.username === name && x.source === "db"); if (!u) { location.hash = "#/users"; return; } }
+  if (name) { u = users.find(x => x.username === name); if (!u) { location.hash = "#/users"; return; } }
+  const env = u.source === "env";
   $("#usTitle").textContent = name ? `Edit user “${name}”` : "Add user";
   $("#us_username").value = u.username; $("#us_username").readOnly = !!name;
-  $("#us_password").value = ""; $("#us_password").required = !name;
-  $("#us_pwhint").textContent = name ? "Leave empty to keep the current password" : "At least 8 characters";
-  $("#us_note").value = u.note || ""; $("#us_enabled").checked = u.enabled;
+  $("#us_password").value = ""; $("#us_password").required = !name; $("#us_password").disabled = env; $("#us_enabled").disabled = env;
+  $("#us_pwhint").textContent = env ? "Defined in MAILRELAY_RELAY_USERS: the password and the enabled state can only be changed there. Routing and sender below are saved here."
+    : name ? "Leave empty to keep the current password" : "At least 8 characters";
+  $("#us_note").value = env && u.note === "from MAILRELAY_RELAY_USERS" ? "" : (u.note || ""); $("#us_enabled").checked = u.enabled;
   $("#us_from").value = u.from_address || ""; $("#us_fromname").value = u.from_name || "";
   const chosen = u.upstreams || [];
   // chosen ones first, in their saved order, then the rest
@@ -477,6 +478,7 @@ $("#usForm").onsubmit = async e => {
     upstreams: [...document.querySelectorAll("#us_upstreams input:checked")].map(i => i.value),
     from_address: $("#us_from").value.trim(), from_name: $("#us_fromname").value.trim()};
   if ($("#us_password").value) body.password = $("#us_password").value;
+  if ($("#us_enabled").disabled) delete body.enabled;
   try { await send("/api/users", "POST", body); location.hash = "#/users"; }
   catch (err) { msg("#usfMsg", err.message, false); }
 };

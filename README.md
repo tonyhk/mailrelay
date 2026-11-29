@@ -87,6 +87,8 @@ from the web page. API: `GET/POST /api/upstreams`, `POST /api/upstreams/test`, `
 Each relay user created in the web UI can be limited to chosen upstreams (tried in the order given; empty = all) and can
 have its own **Send as** address/name: envelope sender and `From:` are rewritten to it and the original `From` becomes
 `Reply-To`. This overrides the global rewrite setting. An upstream cannot be deleted while a user is bound to it.
+Users from `MAILRELAY_RELAY_USERS` get the same two options: their password and enabled state stay in the environment
+(read-only in the UI), but their routing, **Send as** and note are saved in the database (table `user_profiles`).
 
 ```bash
 curl -u admin:$PW http://host:8080/api/settings

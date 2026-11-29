@@ -354,8 +354,9 @@ type RuntimeSettings struct {
 	defaults *Runtime
 	envUsers map[string]string // read-only, from env / file
 
-	umu     sync.RWMutex
-	dbUsers map[string]Row
+	umu      sync.RWMutex
+	dbUsers  map[string]Row
+	profiles map[string]Row // routing / sender of environment users
 
 	upmu   sync.RWMutex
 	envUps []Upstream
@@ -412,8 +413,16 @@ func (s *RuntimeSettings) reloadUsers() error {
 	for _, r := range rows {
 		m[r["username"].(string)] = r
 	}
+	profs, err := s.store.listProfiles()
+	if err != nil {
+		return err
+	}
+	pm := map[string]Row{}
+	for _, r := range profs {
+		pm[r["username"].(string)] = r
+	}
 	s.umu.Lock()
-	s.dbUsers = m
+	s.dbUsers, s.profiles = m, pm
 	s.umu.Unlock()
 	return nil
 }
@@ -563,8 +572,15 @@ func (s *RuntimeSettings) Users() []Row {
 	}
 	sort.Strings(names)
 	for _, u := range names {
-		out = append(out, Row{"username": u, "source": "env", "enabled": true, "note": "from MAILRELAY_RELAY_USERS",
-			"upstreams": []string{}, "from_address": "", "from_name": ""})
+		pr := s.profiles[u]
+		note, _ := pr["note"].(string)
+		if note == "" {
+			note = "from MAILRELAY_RELAY_USERS"
+		}
+		fa, _ := pr["from_address"].(string)
+		fn, _ := pr["from_name"].(string)
+		out = append(out, Row{"username": u, "source": "env", "enabled": true, "note": note,
+			"upstreams": append([]string{}, splitNames(pr["upstreams"])...), "from_address": fa, "from_name": fn})
 	}
 	dn := make([]string, 0, len(s.dbUsers))
 	for u := range s.dbUsers {
@@ -617,7 +633,7 @@ func (s *RuntimeSettings) SaveUser(in UserInput, by string) error {
 		return verr("username: 1-64 characters, letters, digits and . _ @ + -")
 	}
 	if _, ok := s.envUsers[username]; ok {
-		return verr("'%s' is defined in MAILRELAY_RELAY_USERS and can only be changed there", username)
+		return s.saveEnvProfile(in, username, by)
 	}
 	en, err := toBool(in.Enabled)
 	if err != nil {
@@ -737,7 +753,12 @@ type UserInfo struct {
 func (s *RuntimeSettings) Verify(login, password string) (*UserInfo, bool) {
 	if expected, ok := s.envUsers[login]; ok {
 		if subtle.ConstantTimeCompare([]byte(expected), []byte(password)) == 1 {
-			return &UserInfo{Name: login}, true
+			s.umu.RLock()
+			pr := s.profiles[login]
+			s.umu.RUnlock()
+			fa, _ := pr["from_address"].(string)
+			fn, _ := pr["from_name"].(string)
+			return &UserInfo{Name: login, Upstreams: splitNames(pr["upstreams"]), FromAddress: fa, FromName: fn}, true
 		}
 		return nil, false
 	}
@@ -758,4 +779,75 @@ func (s *RuntimeSettings) Verify(login, password string) (*UserInfo, bool) {
 		}
 	}
 	return nil, false
+}
+
+// checkUpstreamNames returns the cleaned list of upstream names or an error for unknown ones.
+func (s *RuntimeSettings) checkUpstreamNames(in []string) ([]string, error) {
+	var out []string
+	for _, n := range in {
+		if n = strings.TrimSpace(n); n != "" && !contains(out, n) {
+			if _, ok := s.FindUpstream(n); !ok {
+				return nil, verr("upstream '%s' does not exist", n)
+			}
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// saveEnvProfile stores routing / sender / note for a user defined in MAILRELAY_RELAY_USERS.
+// The password and the enabled state can only be changed in the environment.
+func (s *RuntimeSettings) saveEnvProfile(in UserInput, username, by string) error {
+	if in.Password != nil && *in.Password != "" {
+		return verr("'%s' is defined in MAILRELAY_RELAY_USERS: its password can only be changed there", username)
+	}
+	if in.Enabled != nil {
+		if en, err := toBool(in.Enabled); err == nil && !en {
+			return verr("'%s' is defined in MAILRELAY_RELAY_USERS: remove it there to disable it", username)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.umu.RLock()
+	cur := s.profiles[username]
+	s.umu.RUnlock()
+	note, _ := cur["note"].(string)
+	if in.Note != "" || cur != nil {
+		note = in.Note
+		if note == "from MAILRELAY_RELAY_USERS" {
+			note = ""
+		}
+	}
+	if r := []rune(note); len(r) > 200 {
+		note = string(r[:200])
+	}
+	ups := splitNames(cur["upstreams"])
+	if in.Upstreams != nil {
+		var err error
+		if ups, err = s.checkUpstreamNames(*in.Upstreams); err != nil {
+			return err
+		}
+	}
+	fromAddr, _ := cur["from_address"].(string)
+	if in.FromAddress != nil {
+		fromAddr = strings.TrimSpace(*in.FromAddress)
+		if fromAddr != "" && !emailRE.MatchString(fromAddr) {
+			return verr("from_address: is not a valid email address")
+		}
+	}
+	fromName, _ := cur["from_name"].(string)
+	if in.FromName != nil {
+		fromName = strings.TrimSpace(*in.FromName)
+		if r := []rune(fromName); len(r) > 200 {
+			fromName = string(r[:200])
+		}
+	}
+	if err := s.store.upsertProfile(username, note, strings.Join(ups, ","), fromAddr, fromName); err != nil {
+		return err
+	}
+	if err := s.reloadUsers(); err != nil {
+		return err
+	}
+	logf("[settings] %s updated routing of environment user '%s'", by, username)
+	return nil
 }

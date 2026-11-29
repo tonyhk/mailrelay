@@ -83,6 +83,12 @@ var userCols = []col{
 	{"upstreams", "TEXT"}, {"from_address", "TEXT"}, {"from_name", "TEXT"}, // per-user routing / From rewrite
 }
 
+// routing / sender settings for users that are defined in the environment (their password stays there)
+var profileCols = []col{
+	{"username", "TEXT PRIMARY KEY"}, {"note", "TEXT"}, {"upstreams", "TEXT"}, {"from_address", "TEXT"},
+	{"from_name", "TEXT"}, {"updated_utc", "TEXT"},
+}
+
 var upstreamCols = []col{
 	{"name", "TEXT PRIMARY KEY"}, {"position", "INTEGER DEFAULT 100"}, {"host", "TEXT NOT NULL"},
 	{"port", "INTEGER DEFAULT 587"}, {"security", "TEXT DEFAULT 'starttls'"}, {"username", "TEXT"},
@@ -114,7 +120,7 @@ func openStore(dbPath, jsonlPath string, stdout bool) (*Store, error) {
 	for _, t := range []struct {
 		n string
 		c []col
-	}{{"messages", messageCols}, {"settings", settingsCols}, {"relay_users", userCols}, {"upstreams", upstreamCols}} {
+	}{{"messages", messageCols}, {"settings", settingsCols}, {"relay_users", userCols}, {"upstreams", upstreamCols}, {"user_profiles", profileCols}} {
 		if err := s.ensure(t.n, t.c); err != nil {
 			return nil, err
 		}
@@ -578,5 +584,22 @@ func (s *Store) deleteUpstream(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.Exec("DELETE FROM upstreams WHERE name = ?", name)
+	return err
+}
+
+// ---- profiles of environment users ----
+func (s *Store) listProfiles() ([]Row, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.query("SELECT * FROM user_profiles")
+}
+
+func (s *Store) upsertProfile(username, note, upstreams, fromAddr, fromName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`INSERT INTO user_profiles (username, note, upstreams, from_address, from_name, updated_utc)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(username) DO UPDATE SET note=excluded.note, upstreams=excluded.upstreams,
+		from_address=excluded.from_address, from_name=excluded.from_name, updated_utc=excluded.updated_utc`,
+		username, note, upstreams, fromAddr, fromName, nowISO())
 	return err
 }
